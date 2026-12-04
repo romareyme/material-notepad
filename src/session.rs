@@ -166,7 +166,12 @@ pub fn read_windows_accent_color() -> Option<[u8; 3]> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         for (value_name, is_abgr) in [("AccentColor", true), ("ColorizationColor", false)] {
             let Ok(output) = std::process::Command::new("reg")
-                .args(["query", r"HKCU\Software\Microsoft\Windows\DWM", "/v", value_name])
+                .args([
+                    "query",
+                    r"HKCU\Software\Microsoft\Windows\DWM",
+                    "/v",
+                    value_name,
+                ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
             else {
@@ -177,7 +182,10 @@ pub fn read_windows_accent_color() -> Option<[u8; 3]> {
             }
             let stdout = String::from_utf8_lossy(&output.stdout);
             for token in stdout.split_whitespace() {
-                if let Some(hex) = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X")) {
+                if let Some(hex) = token
+                    .strip_prefix("0x")
+                    .or_else(|| token.strip_prefix("0X"))
+                {
                     if let Ok(val) = u32::from_str_radix(hex, 16) {
                         let [r, g, b] = if is_abgr {
                             [
@@ -225,9 +233,16 @@ pub fn save_session(session: &Session) -> io::Result<()> {
 /// Persist an unsaved buffer so it survives a restart.
 pub fn write_backup(id: u64, text: &str) -> Option<String> {
     let dir = backups_dir();
-    fs::create_dir_all(&dir).ok()?;
+    if let Err(err) = fs::create_dir_all(&dir) {
+        eprintln!("Failed to create backup directory {}: {err}", dir.display());
+        return None;
+    }
     let name = format!("{id}.txt");
-    fs::write(dir.join(&name), text.as_bytes()).ok()?;
+    let path = dir.join(&name);
+    if let Err(err) = fs::write(&path, text.as_bytes()) {
+        eprintln!("Failed to write backup {}: {err}", path.display());
+        return None;
+    }
     Some(name)
 }
 

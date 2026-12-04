@@ -193,11 +193,7 @@ fn render_inline_markdown(ui: &mut Ui, theme: &Theme, text: &str, base_color: Co
                 }
             }
         }
-        let next = text[i..]
-            .chars()
-            .next()
-            .map(|c| c.len_utf8())
-            .unwrap_or(1);
+        let next = text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
         job.append(&text[i..i + next], 0.0, normal.clone());
         i += next;
     }
@@ -288,12 +284,7 @@ pub fn show_diff_view(
                 .color(s.on_surface),
         );
         ui.add_space(12.0);
-        widgets::caption(
-            ui,
-            theme,
-            &format!("+{added}  -{removed}"),
-            s.primary,
-        );
+        widgets::caption(ui, theme, &format!("+{added}  -{removed}"), s.primary);
     });
     ui.add_space(4.0);
     widgets::divider(ui, theme);

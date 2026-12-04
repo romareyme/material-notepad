@@ -113,7 +113,9 @@ impl Finder {
     ) -> Result<String, String> {
         self.ensure(query, options);
         match &self.compiled {
-            Some(Ok(regex)) if options.regex => Ok(regex.replace(matched_slice, replacement).into_owned()),
+            Some(Ok(regex)) if options.regex => {
+                Ok(regex.replace(matched_slice, replacement).into_owned())
+            }
             Some(Err(error)) => Err(error.clone()),
             _ => Ok(replacement.to_owned()),
         }

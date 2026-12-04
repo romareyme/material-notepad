@@ -49,7 +49,11 @@ pub fn sort_lines(text: &str, descending: bool) -> String {
     let had_trailing_nl = text.ends_with('\n');
     let body = text.strip_suffix('\n').unwrap_or(text);
     let mut lines: Vec<&str> = body.split('\n').collect();
-    lines.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    lines.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
     if descending {
         lines.reverse();
     }
@@ -246,10 +250,7 @@ pub fn line_diff(left: &str, right: &str) -> Vec<DiffLine> {
         prefix += 1;
     }
     let mut suffix = 0usize;
-    while suffix + prefix < n
-        && suffix + prefix < m
-        && a[n - 1 - suffix] == b[m - 1 - suffix]
-    {
+    while suffix + prefix < n && suffix + prefix < m && a[n - 1 - suffix] == b[m - 1 - suffix] {
         suffix += 1;
     }
 
@@ -440,9 +441,15 @@ mod tests {
     #[test]
     fn diff_detects_changes() {
         let diff = line_diff("a\nb\nc", "a\nx\nc\nd");
-        assert!(diff.iter().any(|l| l.kind == DiffKind::Removed && l.text == "b"));
-        assert!(diff.iter().any(|l| l.kind == DiffKind::Added && l.text == "x"));
-        assert!(diff.iter().any(|l| l.kind == DiffKind::Added && l.text == "d"));
+        assert!(diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Removed && l.text == "b"));
+        assert!(diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Added && l.text == "x"));
+        assert!(diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Added && l.text == "d"));
     }
 
     #[test]

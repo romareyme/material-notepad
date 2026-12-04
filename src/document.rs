@@ -549,7 +549,8 @@ impl Document {
         while prefix < min_len && a[prefix] == b[prefix] {
             prefix += 1;
         }
-        while prefix > 0 && (!before.is_char_boundary(prefix) || !self.text.is_char_boundary(prefix))
+        while prefix > 0
+            && (!before.is_char_boundary(prefix) || !self.text.is_char_boundary(prefix))
         {
             prefix -= 1;
         }

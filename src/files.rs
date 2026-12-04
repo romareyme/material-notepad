@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::search::{Finder, SearchOptions};
 
@@ -80,21 +81,26 @@ pub struct FileHit {
     pub line_text: String,
 }
 
-/// Walk a folder and return matching lines. Bounded by `limit` hits and a
-/// 2 MiB per-file size limit.
+/// Walk a folder and return matching lines. Bounded by `limit` hits, a
+/// 2 MiB per-file size limit, and an optional cancellation flag.
 pub fn find_in_files(
     root: &Path,
     query: &str,
     options: &SearchOptions,
     limit: usize,
+    cancel: &AtomicBool,
 ) -> io::Result<Vec<FileHit>> {
     let mut hits = Vec::new();
-    if query.is_empty() {
+    if query.is_empty() || cancel.load(Ordering::Relaxed) {
         return Ok(hits);
     }
     let mut finder = Finder::new();
-    walk(root, 0, &mut |path| {
-        if hits.len() >= limit {
+    let _ = finder.matches("", query, options);
+    if let Some(err) = finder.error() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, err.to_owned()));
+    }
+    walk(root, 0, cancel, &mut |path| {
+        if hits.len() >= limit || cancel.load(Ordering::Relaxed) {
             return;
         }
         let Ok(metadata) = fs::metadata(path) else {
@@ -140,12 +146,20 @@ pub fn find_in_files(
     Ok(hits)
 }
 
-fn walk(dir: &Path, depth: usize, visit: &mut dyn FnMut(&Path)) -> io::Result<()> {
-    if depth > 12 {
+fn walk(
+    dir: &Path,
+    depth: usize,
+    cancel: &AtomicBool,
+    visit: &mut dyn FnMut(&Path),
+) -> io::Result<()> {
+    if depth > 12 || cancel.load(Ordering::Relaxed) {
         return Ok(());
     }
     let mut entries: Vec<(PathBuf, bool)> = Vec::new();
     for entry in fs::read_dir(dir)?.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let Ok(ft) = entry.file_type() else {
@@ -173,8 +187,11 @@ fn walk(dir: &Path, depth: usize, visit: &mut dyn FnMut(&Path)) -> io::Result<()
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, is_dir) in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if is_dir {
-            walk(&path, depth + 1, visit)?;
+            walk(&path, depth + 1, cancel, visit)?;
         } else {
             visit(&path);
         }
@@ -195,11 +212,30 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         fs::write(&file, "alpha\nbeta alpha\n").unwrap();
-        let hits = find_in_files(&dir, "alpha", &SearchOptions::default(), 10).unwrap();
+        let cancel = AtomicBool::new(false);
+        let hits = find_in_files(&dir, "alpha", &SearchOptions::default(), 10, &cancel).unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].line, 1);
         assert_eq!(hits[1].line, 2);
         assert_eq!(hits[1].column, 6);
+
+        let bad = find_in_files(
+            &dir,
+            "(",
+            &SearchOptions {
+                regex: true,
+                ..Default::default()
+            },
+            10,
+            &cancel,
+        );
+        assert!(bad.is_err());
+
+        cancel.store(true, Ordering::Relaxed);
+        let cancelled =
+            find_in_files(&dir, "alpha", &SearchOptions::default(), 10, &cancel).unwrap();
+        assert!(cancelled.is_empty());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

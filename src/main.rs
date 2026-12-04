@@ -119,13 +119,7 @@ fn app_icon() -> egui::IconData {
                 && fx <= right
                 && fy >= top
                 && fy <= bottom
-                && rounded_rect_contains(
-                    fx - left,
-                    fy - top,
-                    right - left,
-                    bottom - top,
-                    radius,
-                );
+                && rounded_rect_contains(fx - left, fy - top, right - left, bottom - top, radius);
             // The diagonal cut removes the top-right corner.
             let cut = fx > right - corner
                 && fy < top + corner

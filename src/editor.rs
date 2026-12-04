@@ -56,10 +56,22 @@ struct CacheEntry {
     spans: Arc<Vec<Span>>,
 }
 
+struct GalleyCacheEntry {
+    doc_id: u64,
+    revision: u64,
+    wrap_bits: u32,
+    dark: bool,
+    seed_rgb: [u8; 3],
+    font_bits: u32,
+    text_len: usize,
+    galley: Arc<egui::Galley>,
+}
+
 #[derive(Default)]
 pub struct HighlightCache {
     entries: HashMap<u64, CacheEntry>,
     order: Vec<u64>,
+    galley: Option<GalleyCacheEntry>,
 }
 
 impl HighlightCache {
@@ -94,6 +106,9 @@ impl HighlightCache {
     pub fn forget(&mut self, id: u64) {
         self.entries.remove(&id);
         self.order.retain(|entry| *entry != id);
+        if self.galley.as_ref().is_some_and(|g| g.doc_id == id) {
+            self.galley = None;
+        }
     }
 }
 
@@ -223,8 +238,12 @@ pub fn show(
     };
 
     let spans = cache.spans(doc);
+    let doc_id = doc.id;
+    let doc_revision = doc.revision;
     let language = doc.language;
     let initial_len = doc.text.len();
+    let seed_rgb = [theme.seed.r(), theme.seed.g(), theme.seed.b()];
+    let font_bits = theme.editor_font_size.to_bits();
     let mut first_layout = true;
     let background = theme.scheme.surface_container_lowest;
     let gutter_bg = theme.scheme.surface_container_low;
@@ -265,12 +284,37 @@ pub fn show(
             let width = (ui.available_width() - gutter - GUTTER_TEXT_GAP).max(120.0);
             let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
                 let wrap = if word_wrap { wrap_width } else { f32::INFINITY };
+                let wrap_bits = wrap.to_bits();
                 // TextEdit re-runs the layouter immediately after mutating the buffer
                 // (for example, Ctrl+A followed by Backspace); using the pre-edit
                 // spans would slice out of bounds and panic.
-                let job = if first_layout && text.len() == initial_len {
+                if first_layout && text.len() == initial_len {
                     first_layout = false;
-                    layout_job(text, &spans, theme, wrap)
+                    if let Some(cached) = &cache.galley {
+                        if cached.doc_id == doc_id
+                            && cached.revision == doc_revision
+                            && cached.wrap_bits == wrap_bits
+                            && cached.dark == theme.dark
+                            && cached.seed_rgb == seed_rgb
+                            && cached.font_bits == font_bits
+                            && cached.text_len == text.len()
+                        {
+                            return cached.galley.clone();
+                        }
+                    }
+                    let job = layout_job(text, &spans, theme, wrap);
+                    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+                    cache.galley = Some(GalleyCacheEntry {
+                        doc_id,
+                        revision: doc_revision,
+                        wrap_bits,
+                        dark: theme.dark,
+                        seed_rgb,
+                        font_bits,
+                        text_len: text.len(),
+                        galley: galley.clone(),
+                    });
+                    galley
                 } else {
                     first_layout = false;
                     let fresh = if text.len() > MAX_HIGHLIGHT_BYTES {
@@ -278,9 +322,9 @@ pub fn show(
                     } else {
                         highlight(text, language)
                     };
-                    layout_job(text, &fresh, theme, wrap)
-                };
-                ui.fonts(|fonts| fonts.layout_job(job))
+                    let job = layout_job(text, &fresh, theme, wrap);
+                    ui.fonts(|fonts| fonts.layout_job(job))
+                }
             };
             let output = TextEdit::multiline(&mut doc.text)
                 .id(id)
@@ -478,11 +522,7 @@ pub fn show(
                 for pos in [open_b, close_b] {
                     if let Some(rect) = range_rect(doc, &output.galley, origin, &(pos..pos + 1)) {
                         painter.rect_filled(rect, 2.0, bracket_bg);
-                        painter.rect_stroke(
-                            rect,
-                            2.0,
-                            Stroke::new(1.0_f32, theme.scheme.primary),
-                        );
+                        painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, theme.scheme.primary));
                     }
                 }
             }
@@ -1222,9 +1262,8 @@ pub fn matching_bracket(text: &str, byte: usize) -> Option<(usize, usize)> {
             _ => None,
         }
     };
-    let (pos, open, close, forward) = probe(byte).or_else(|| {
-        byte.checked_sub(1).and_then(probe)
-    })?;
+    let (pos, open, close, forward) =
+        probe(byte).or_else(|| byte.checked_sub(1).and_then(probe))?;
 
     const MAX_SCAN: usize = 64 * 1024;
     let mut depth = 0usize;
@@ -1649,8 +1688,14 @@ mod tests {
     fn matching_bracket_and_hex_color() {
         assert_eq!(matching_bracket("fn f() { a[0] }", 7), Some((7, 14)));
         assert_eq!(matching_bracket("fn f() { a[0] }", 14), Some((7, 14)));
-        assert_eq!(parse_hex_color(b"6750A4"), Some(Color32::from_rgb(0x67, 0x50, 0xA4)));
-        assert_eq!(parse_hex_color(b"f0a"), Some(Color32::from_rgb(0xFF, 0x00, 0xAA)));
+        assert_eq!(
+            parse_hex_color(b"6750A4"),
+            Some(Color32::from_rgb(0x67, 0x50, 0xA4))
+        );
+        assert_eq!(
+            parse_hex_color(b"f0a"),
+            Some(Color32::from_rgb(0xFF, 0x00, 0xAA))
+        );
     }
 
     #[test]
