@@ -100,6 +100,7 @@ impl NotepadApp {
                         ("New / Open / Save", "Ctrl+N / Ctrl+O / Ctrl+S"),
                         ("Save as", "Ctrl+Shift+S"),
                         ("Close tab / all", "Ctrl+W / Ctrl+Shift+W"),
+        ("Reopen closed tab", "Ctrl+Shift+T"),
                         ("Next / previous tab", "Ctrl+Tab / Ctrl+Shift+Tab"),
                         ("Find / replace", "Ctrl+F / Ctrl+H"),
                         ("Find next / previous", "F3 / Shift+F3"),
@@ -703,7 +704,7 @@ fn settings_ui(ui: &mut egui::Ui, theme: &Theme, draft: &mut Settings) {
     });
 }
 
-fn palette_commands() -> [(&'static str, &'static str, Action); 39] {
+fn palette_commands() -> [(&'static str, &'static str, Action); 40] {
     [
         ("File: New", "Ctrl+N", Action::New),
         ("File: Open...", "Ctrl+O", Action::Open),
@@ -713,6 +714,11 @@ fn palette_commands() -> [(&'static str, &'static str, Action); 39] {
         ("File: Reload from Disk", "", Action::Reload),
         ("File: Close Tab", "Ctrl+W", Action::CloseTab),
         ("File: Close All Tabs", "Ctrl+Shift+W", Action::CloseAll),
+        (
+            "File: Reopen Closed Tab",
+            "Ctrl+Shift+T",
+            Action::ReopenClosedTab,
+        ),
         ("Edit: Undo", "Ctrl+Z", Action::Undo),
         ("Edit: Redo", "Ctrl+Y", Action::Redo),
         ("Edit: Duplicate Line", "Ctrl+D", Action::DuplicateLine),

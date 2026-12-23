@@ -67,6 +67,8 @@ impl NotepadApp {
                     action = Some(Action::SaveAs);
                 } else if pressed(input, Key::W) {
                     action = Some(Action::CloseAll);
+                } else if pressed(input, Key::T) {
+                    action = Some(Action::ReopenClosedTab);
                 } else if pressed(input, Key::K) {
                     action = Some(Action::DeleteLine);
                 } else if pressed(input, Key::Tab) {
@@ -212,6 +214,7 @@ impl NotepadApp {
                 self.close_tab(index);
             }
             Action::CloseAll => self.close_all(),
+            Action::ReopenClosedTab => self.reopen_closed_tab(),
             Action::Exit => {
                 self.persist_session();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

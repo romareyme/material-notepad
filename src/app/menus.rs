@@ -148,6 +148,15 @@ impl NotepadApp {
                                         if menu_row(
                                             ui,
                                             &theme,
+                                            Some(crate::icons::HISTORY),
+                                            "Reopen closed tab",
+                                            Some("Ctrl+Shift+T"),
+                                        ) {
+                                            chosen = Some(Action::ReopenClosedTab);
+                                        }
+                                        if menu_row(
+                                            ui,
+                                            &theme,
                                             Some(crate::icons::TERMINAL),
                                             "Exit",
                                             None,

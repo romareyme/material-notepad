@@ -41,6 +41,19 @@ enum MenuKind {
     Tab,
 }
 
+/// Snapshot of a closed tab, enough to rebuild it via "Reopen closed tab".
+struct ClosedTab {
+    path: Option<PathBuf>,
+    /// Backup file holding the buffer text at close time.
+    backup: String,
+    line: usize,
+    column: usize,
+    encoding: Encoding,
+    eol: Eol,
+    language: Language,
+    pinned: bool,
+}
+
 enum Dialog {
     Settings {
         draft: Settings,
@@ -83,6 +96,7 @@ enum Action {
     Reload,
     CloseTab,
     CloseAll,
+    ReopenClosedTab,
     Exit,
     Undo,
     Redo,
@@ -341,6 +355,8 @@ pub struct NotepadApp {
     /// Set when the session on disk is out of date; cleared by persist_session.
     session_dirty: bool,
     close_all_pending: bool,
+    /// Recently closed tabs, oldest first, for "Reopen closed tab".
+    closed_tabs: Vec<ClosedTab>,
     window_title: String,
     /// Document that last received keyboard focus; a change re-focuses the editor.
     focused_doc: Option<u64>,
@@ -396,6 +412,7 @@ impl NotepadApp {
             last_poll: Instant::now(),
             session_dirty: true,
             close_all_pending: false,
+            closed_tabs: Vec::new(),
             window_title: String::new(),
             focused_doc: None,
         };
@@ -660,6 +677,9 @@ impl NotepadApp {
         if let Some(old_backup) = doc.backup_name.take() {
             session::remove_backup(&old_backup);
         }
+        // Snapshot for "Reopen closed tab" (the old backups were just removed,
+        // so the buffer is re-persisted under the same id).
+        self.snapshot_closed(&doc);
         self.session_dirty = true;
         if self.docs.is_empty() {
             self.new_document();
@@ -672,6 +692,92 @@ impl NotepadApp {
         }
     }
 
+    /// Record a closed document so "Reopen closed tab" can rebuild it.
+    fn snapshot_closed(&mut self, doc: &Document) {
+        if let Some(backup) = session::write_backup(doc.id, &doc.text) {
+            self.closed_tabs.push(ClosedTab {
+                path: doc.path.clone(),
+                backup,
+                line: doc.cursor.line,
+                column: doc.cursor.column,
+                encoding: doc.encoding,
+                eol: doc.eol,
+                language: doc.language,
+                pinned: doc.pinned,
+            });
+            while self.closed_tabs.len() > 32 {
+                let old = self.closed_tabs.remove(0);
+                session::remove_backup(&old.backup);
+            }
+        }
+    }
+
+    /// Rebuild the most recently closed tab from its backup snapshot.
+    fn reopen_closed_tab(&mut self) {
+        let Some(tab) = self.closed_tabs.pop() else {
+            self.snackbar = Some(Snackbar {
+                text: "No closed tab to reopen".to_owned(),
+                created: Instant::now(),
+            });
+            return;
+        };
+        // The file may already be open in another tab; activate it instead of
+        // creating a duplicate (and drop the now-unneeded snapshot).
+        if let Some(path) = &tab.path {
+            if let Some(index) = self
+                .docs
+                .iter()
+                .position(|d| d.path.as_deref() == Some(path.as_path()))
+            {
+                session::remove_backup(&tab.backup);
+                self.active = index;
+                return;
+            }
+        }
+        let mut restored = None;
+        if let Some(path) = &tab.path {
+            if let Ok(mut doc) = Document::from_path(self.next_doc_id, path) {
+                if let Some(text) = session::read_backup(&tab.backup) {
+                    doc.set_text(text);
+                    doc.saved_revision = 0;
+                    doc.backup_name = Some(tab.backup.clone());
+                }
+                restored = Some(doc);
+            }
+        }
+        if restored.is_none() {
+            if let Some(text) = session::read_backup(&tab.backup) {
+                self.untitled_counter += 1;
+                let mut doc =
+                    Document::untitled(self.next_doc_id, self.untitled_counter);
+                doc.set_text(text);
+                doc.saved_revision = 0;
+                doc.backup_name = Some(tab.backup.clone());
+                restored = Some(doc);
+            }
+        }
+        let Some(mut doc) = restored else {
+            self.snackbar = Some(Snackbar {
+                text: "Closed tab content is no longer available".to_owned(),
+                created: Instant::now(),
+            });
+            return;
+        };
+        self.next_doc_id += 1;
+        doc.encoding = tab.encoding;
+        doc.eol = tab.eol;
+        doc.language = tab.language;
+        doc.pinned = tab.pinned;
+        let byte = doc.byte_of(tab.line.max(1), tab.column.max(1));
+        doc.requested_selection = Some((byte, byte));
+        doc.selection = Some((byte, byte));
+        doc.update_cursor(byte, None);
+        doc.scroll_to_line = Some(tab.line.max(1));
+        self.docs.push(doc);
+        self.active = self.docs.len() - 1;
+        self.session_dirty = true;
+    }
+
     fn close_all(&mut self) {
         let dirty: Vec<usize> = self
             .docs
@@ -682,12 +788,14 @@ impl NotepadApp {
             .collect();
         if dirty.is_empty() {
             self.close_all_pending = false;
-            for mut doc in self.docs.drain(..) {
+            let docs = std::mem::take(&mut self.docs);
+            for mut doc in docs {
                 self.highlight.forget(doc.id);
                 session::remove_backup(&format!("{}.txt", doc.id));
                 if let Some(old_backup) = doc.backup_name.take() {
                     session::remove_backup(&old_backup);
                 }
+                self.snapshot_closed(&doc);
             }
             self.new_document();
         } else {

@@ -853,6 +853,27 @@ fn generic(text: &str, spec: &Spec, spans: &mut Vec<Span>) {
         }
         line_start = false;
 
+        // Block comments first: for languages like Lua ("--" line comment with
+        // a "--[[ ]]" block) and Matlab ("% " line comment with "%{ }"), the line
+        // marker is a prefix of the block opener, so checking line comments
+        // first would make block comments unreachable.
+        if let Some((open, close)) = spec.block_comment {
+            if text[i..].starts_with(open) {
+                let start = i;
+                i += open.len();
+                if let Some(pos) = text[i..].find(close) {
+                    i += pos + close.len();
+                } else {
+                    i = len;
+                }
+                spans.push(Span {
+                    range: start..i,
+                    kind: TokenKind::Comment,
+                });
+                continue;
+            }
+        }
+
         // Line comments.
         let mut matched = false;
         for marker in spec.line_comments {
@@ -871,24 +892,6 @@ fn generic(text: &str, spec: &Spec, spans: &mut Vec<Span>) {
         }
         if matched {
             continue;
-        }
-
-        // Block comments.
-        if let Some((open, close)) = spec.block_comment {
-            if text[i..].starts_with(open) {
-                let start = i;
-                i += open.len();
-                if let Some(pos) = text[i..].find(close) {
-                    i += pos + close.len();
-                } else {
-                    i = len;
-                }
-                spans.push(Span {
-                    range: start..i,
-                    kind: TokenKind::Comment,
-                });
-                continue;
-            }
         }
 
         // Triple quoted strings (Python, Kotlin, Elixir).
@@ -981,8 +984,34 @@ fn generic(text: &str, spec: &Spec, spans: &mut Vec<Span>) {
             continue;
         }
 
-        // Attributes / decorators.
-        if b == b'@' || (b == b'#' && matches!(text.as_bytes().get(i + 1), Some(&b'['))) {
+        // Rust-style attributes: #[...] — the whole bracketed item is one span.
+        if b == b'#' && bytes.get(i + 1) == Some(&b'[') {
+            let start = i;
+            i += 1;
+            let mut depth = 0usize;
+            while i < len {
+                match bytes[i] {
+                    b'[' => depth += 1,
+                    b']' => {
+                        depth -= 1;
+                        i += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            spans.push(Span {
+                range: start..i,
+                kind: TokenKind::Attribute,
+            });
+            continue;
+        }
+
+        // Decorators / annotations: @name.
+        if b == b'@' {
             let start = i;
             i += 1;
             while i < len {
@@ -1116,7 +1145,7 @@ fn markdown(text: &str, spans: &mut Vec<Span>) {
     let mut in_fence = false;
     let mut fence = String::new();
     for line in text.split_inclusive('\n') {
-        let content = line.trim_end_matches('\n');
+        let content = line.trim_end_matches(['\n', '\r']);
         let trimmed = content.trim_start();
         let indent = content.len() - trimmed.len();
         if in_fence {
@@ -1417,14 +1446,15 @@ fn ini_like(text: &str, spans: &mut Vec<Span>) {
                 );
             }
             let value = &trimmed[eq + 1..];
-            let vstart = offset + indent + eq + 1;
+            let vt = value.trim();
+            // Relative offset of the value in the line, skipping the whitespace
+            // after "="; trailing whitespace must not extend the span.
+            let vrel = eq + 1 + (value.len() - value.trim_start().len());
+            let vend = offset + indent + vrel + vt.len();
             if let Some(q) = value.find(['"', '\'']) {
-                push(spans, vstart + q, offset + content.len(), TokenKind::String);
-            } else if value.trim() == "true"
-                || value.trim() == "false"
-                || value.trim().parse::<f64>().is_ok()
-            {
-                push(spans, vstart, offset + content.len(), TokenKind::Number);
+                push(spans, offset + indent + eq + 1 + q, vend, TokenKind::String);
+            } else if vt == "true" || vt == "false" || vt.parse::<f64>().is_ok() {
+                push(spans, offset + indent + vrel, vend, TokenKind::Number);
             }
         }
         offset += line.len();
@@ -1450,27 +1480,21 @@ fn yaml(text: &str, spans: &mut Vec<Span>) {
                         TokenKind::Attribute,
                     );
                 }
-                let value = trimmed[colon + 1..].trim();
+                let rest = &trimmed[colon + 1..];
+                let value = rest.trim();
+                // Locate the value by skipping the whitespace after the colon;
+                // trailing whitespace must not shift the span (the old
+                // "content.len() - value.len()" formula did).
+                let vstart = indent + colon + 1 + (rest.len() - rest.trim_start().len());
+                let vend = vstart + value.len();
                 if value.starts_with('"') || value.starts_with('\'') {
-                    let vstart = content.len() - value.len();
-                    push(
-                        spans,
-                        offset + vstart,
-                        offset + content.len(),
-                        TokenKind::String,
-                    );
+                    push(spans, offset + vstart, offset + vend, TokenKind::String);
                 } else if value == "true"
                     || value == "false"
                     || value == "null"
                     || value.parse::<f64>().is_ok()
                 {
-                    let vstart = content.len() - value.len();
-                    push(
-                        spans,
-                        offset + vstart,
-                        offset + content.len(),
-                        TokenKind::Constant,
-                    );
+                    push(spans, offset + vstart, offset + vend, TokenKind::Constant);
                 }
             } else if trimmed.starts_with("- ") {
                 push(
@@ -1833,5 +1857,81 @@ mod tests {
         assert!(!highlight(json_src, Language::Json).is_empty());
         let py_src = "\"\"\"привет\"\"\" + '''мир'''";
         assert!(!highlight(py_src, Language::Python).is_empty());
+    }
+
+    #[test]
+    fn lua_block_comment_wins_over_line_comment() {
+        // "--" is both Lua's line comment and a prefix of the "--[[ ]]" block
+        // opener; the block must be matched first, so the quote and the number
+        // inside the block are not lexed as String/Number.
+        let text = "--[[ don't\nx = 1\n]]\nprint(\"ok\")";
+        let spans = highlight(text, Language::Lua);
+        assert!(spans
+            .iter()
+            .any(|s| s.kind == TokenKind::Comment && s.range == (0..19)));
+        assert!(!spans.iter().any(|s| s.kind == TokenKind::Number));
+        // Code after the block is still lexed.
+        assert!(spans.iter().any(|s| s.kind == TokenKind::String));
+    }
+
+    #[test]
+    fn lua_line_comment_still_works() {
+        let tokens = kinds("-- hi\nx = 1", Language::Lua);
+        assert!(tokens.contains(&("-- hi".to_owned(), TokenKind::Comment)));
+        assert!(tokens.contains(&("1".to_owned(), TokenKind::Number)));
+    }
+
+    #[test]
+    fn matlab_block_comment_wins_over_line_comment() {
+        // "%" is Matlab's line comment and a prefix of the "%{ }" block opener.
+        let text = "%{ a\nb\n%}\nc = 1";
+        let spans = highlight(text, Language::Matlab);
+        assert!(spans
+            .iter()
+            .any(|s| s.kind == TokenKind::Comment && s.range == (0..9)));
+        assert!(spans.iter().any(|s| s.kind == TokenKind::Number));
+        let tokens = kinds("% hi\nx = 1", Language::Matlab);
+        assert!(tokens.contains(&("% hi".to_owned(), TokenKind::Comment)));
+    }
+
+    #[test]
+    fn yaml_value_span_ignores_trailing_whitespace() {
+        let text = "a: 1   \nb: \"x\"  \n";
+        let spans = highlight(text, Language::Yaml);
+        assert!(spans
+            .iter()
+            .any(|s| s.kind == TokenKind::Constant && s.range == (3..4)));
+        assert!(spans
+            .iter()
+            .any(|s| s.kind == TokenKind::String && s.range == (11..14)));
+    }
+
+    #[test]
+    fn ini_value_span_ignores_trailing_whitespace() {
+        let text = "key = \"val\"   \nnum = 42  \n";
+        let tokens = kinds(text, Language::Ini);
+        assert!(tokens.contains(&("\"val\"".to_owned(), TokenKind::String)));
+        assert!(tokens.contains(&("42".to_owned(), TokenKind::Number)));
+    }
+
+    #[test]
+    fn rust_attribute_covers_whole_bracket() {
+        let text = "#[derive(Debug)]\nfn main() {}\n";
+        let spans = highlight(text, Language::Rust);
+        assert!(spans
+            .iter()
+            .any(|s| s.kind == TokenKind::Attribute && s.range == (0..16)));
+        // Decorator-style "@name" still works.
+        let tokens = kinds("@derive\nfn x() {}", Language::Rust);
+        assert!(tokens.contains(&("@derive".to_owned(), TokenKind::Attribute)));
+    }
+
+    #[test]
+    fn markdown_crlf_heading_excludes_cr() {
+        let text = "# Title\r\nbody\r\n";
+        let spans = highlight(text, Language::Markdown);
+        assert!(spans
+            .iter()
+            .any(|s| s.kind == TokenKind::Heading && s.range == (0..7)));
     }
 }
