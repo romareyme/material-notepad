@@ -26,6 +26,8 @@ pub struct Settings {
     pub editor_font_size: f32,
     pub tab_width: usize,
     pub spaces_for_tabs: bool,
+    // Older releases stored the disabled default under `word_wrap`.
+    #[serde(rename = "wrap_long_lines")]
     pub word_wrap: bool,
     pub line_numbers: bool,
     pub restore_session: bool,
@@ -45,7 +47,7 @@ impl Default for Settings {
             editor_font_size: 14.0,
             tab_width: 4,
             spaces_for_tabs: true,
-            word_wrap: false,
+            word_wrap: true,
             line_numbers: true,
             restore_session: true,
             auto_save: false,
@@ -264,12 +266,25 @@ mod tests {
         let settings = Settings {
             seed: [1, 2, 3],
             recent: vec!["a.txt".into()],
+            word_wrap: false,
             ..Default::default()
         };
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
         assert_eq!(back.seed, [1, 2, 3]);
         assert_eq!(back.recent, vec!["a.txt".to_owned()]);
+        assert!(!back.word_wrap);
+    }
+
+    #[test]
+    fn old_settings_enable_wrap_and_keep_other_preferences() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"word_wrap":false,"line_numbers":false,"editor_font_size":18.0}"#,
+        )
+        .unwrap();
+        assert!(settings.word_wrap);
+        assert!(!settings.line_numbers);
+        assert_eq!(settings.editor_font_size, 18.0);
     }
 
     #[test]

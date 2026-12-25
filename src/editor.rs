@@ -38,7 +38,7 @@ impl Default for EditorPrefs {
         Self {
             tab_width: 4,
             use_spaces: true,
-            word_wrap: false,
+            word_wrap: true,
             line_numbers: true,
         }
     }
@@ -63,6 +63,7 @@ struct GalleyCacheEntry {
     dark: bool,
     seed_rgb: [u8; 3],
     font_bits: u32,
+    pixel_scale_bits: u32,
     text_len: usize,
     galley: Arc<egui::Galley>,
 }
@@ -270,10 +271,14 @@ pub fn show(
     );
     let word_wrap = prefs.word_wrap;
 
-    let mut scroll_to_line = doc.scroll_to_line.take();
+    let scroll_to_byte = doc.scroll_to_byte.take();
     let viewport_rows = ((ui.available_height() / theme.editor_line_height).ceil() as usize).max(6);
 
-    ScrollArea::both()
+    let mut scroll_area = ScrollArea::new([!word_wrap, true]);
+    if word_wrap {
+        scroll_area = scroll_area.horizontal_scroll_offset(0.0);
+    }
+    scroll_area
         .id_source(("editor-scroll", doc.id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -281,10 +286,10 @@ pub fn show(
             // backing fill to the editor area itself.
             ui.painter()
                 .rect_filled(ui.max_rect().intersect(ui.clip_rect()), 0.0, background);
-            let width = (ui.available_width() - gutter - GUTTER_TEXT_GAP).max(120.0);
             let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
                 let wrap = if word_wrap { wrap_width } else { f32::INFINITY };
                 let wrap_bits = wrap.to_bits();
+                let pixel_scale_bits = ui.ctx().pixels_per_point().to_bits();
                 // TextEdit re-runs the layouter immediately after mutating the buffer
                 // (for example, Ctrl+A followed by Backspace); using the pre-edit
                 // spans would slice out of bounds and panic.
@@ -297,6 +302,7 @@ pub fn show(
                             && cached.dark == theme.dark
                             && cached.seed_rgb == seed_rgb
                             && cached.font_bits == font_bits
+                            && cached.pixel_scale_bits == pixel_scale_bits
                             && cached.text_len == text.len()
                         {
                             return cached.galley.clone();
@@ -311,6 +317,7 @@ pub fn show(
                         dark: theme.dark,
                         seed_rgb,
                         font_bits,
+                        pixel_scale_bits,
                         text_len: text.len(),
                         galley: galley.clone(),
                     });
@@ -336,7 +343,7 @@ pub fn show(
                         .color(theme.scheme.outline)
                         .font(theme.editor_font()),
                 )
-                .desired_width(width)
+                .desired_width(f32::INFINITY)
                 .margin(Margin {
                     // Keep the text clear of the gutter divider.
                     left: gutter + GUTTER_TEXT_GAP,
@@ -499,7 +506,17 @@ pub fn show(
             let painter = ui.painter_at(output.text_clip_rect);
             let origin = output.galley_pos;
             let clip = output.text_clip_rect;
-            if let Some(rect) = line_rect(&output.galley, origin, doc.cursor.line) {
+            let caret = output.cursor_range.map_or_else(
+                || {
+                    output
+                        .galley
+                        .from_ccursor(CCursor::new(doc.char_index(caret_byte(doc))))
+                },
+                |range| range.primary,
+            );
+            if let Some(row) = output.galley.rows.get(caret.rcursor.row) {
+                let mut rect = row.rect.translate(origin.to_vec2());
+                rect.max.x = rect.max.x.max(rect.min.x + 1.0);
                 painter.rect_filled(rect, 0.0, line_highlight);
             }
             paint_indent_guides(
@@ -520,7 +537,7 @@ pub fn show(
                     55,
                 );
                 for pos in [open_b, close_b] {
-                    if let Some(rect) = range_rect(doc, &output.galley, origin, &(pos..pos + 1)) {
+                    for rect in range_rects(doc, &output.galley, origin, &(pos..pos + 1)) {
                         painter.rect_filled(rect, 2.0, bracket_bg);
                         painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, theme.scheme.primary));
                     }
@@ -528,7 +545,7 @@ pub fn show(
             }
             paint_hex_swatches(&painter, doc, &output.galley, origin, clip);
             for (index, range) in matches.iter().enumerate() {
-                if let Some(rect) = range_rect(doc, &output.galley, origin, range) {
+                for rect in range_rects(doc, &output.galley, origin, range) {
                     if !clip.intersects(rect.expand(2.0)) {
                         continue;
                     }
@@ -548,10 +565,16 @@ pub fn show(
                 paint_multi_cursors(&painter, doc, &output.galley, origin, theme);
             }
 
-            if let Some(line) = scroll_to_line.take() {
-                if let Some(rect) = line_rect(&output.galley, origin, line) {
-                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                }
+            if let Some(byte) = scroll_to_byte {
+                let cursor = CCursor {
+                    index: doc.char_index(byte),
+                    prefer_next_row: true,
+                };
+                let rect = output
+                    .galley
+                    .pos_from_ccursor(cursor)
+                    .translate(origin.to_vec2());
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
             }
         });
 
@@ -618,48 +641,40 @@ fn paint_gutter(
     }
 }
 
-fn line_rect(galley: &egui::Galley, origin: Pos2, line: usize) -> Option<Rect> {
-    let mut current = 1usize;
-    for row in &galley.rows {
-        if current == line {
-            let mut rect = row.rect;
-            rect = rect.translate(origin.to_vec2());
-            rect.min.x = origin.x;
-            rect.max.x = rect.max.x.max(origin.x + 1.0);
-            return Some(rect);
-        }
-        if row.ends_with_newline {
-            current += 1;
-        }
-    }
-    None
-}
-
-fn range_rect(
+fn range_rects<'a>(
     doc: &Document,
-    galley: &egui::Galley,
+    galley: &'a egui::Galley,
     origin: Pos2,
     range: &Range<usize>,
-) -> Option<Rect> {
+) -> impl Iterator<Item = Rect> + 'a {
     let start = doc.char_index(range.start);
     let end = doc.char_index(range.end);
-    if start == end {
-        return None;
-    }
-    let a = galley.pos_from_ccursor(CCursor::new(start));
-    let b = galley.pos_from_ccursor(CCursor::new(end));
-    // If the match wraps onto another row, clamp to the first row instead of
-    // stretching a rectangle across the editor width.
-    let mut rect = if (a.min.y - b.min.y).abs() < 1.0 && b.max.x >= a.min.x {
-        Rect::from_min_max(a.min, b.max)
-    } else {
-        Rect::from_min_max(a.min, Pos2::new((a.min.x + 12.0).max(a.max.x), a.max.y))
-    };
-    rect = rect.translate(origin.to_vec2());
-    if rect.width() < 2.0 {
-        rect.max.x = rect.min.x + 2.0;
-    }
-    Some(rect)
+    let rows = (start < end).then(|| {
+        let a = galley.from_ccursor(CCursor {
+            index: start,
+            prefer_next_row: true,
+        });
+        let b = galley.from_ccursor(CCursor::new(end));
+        (a.rcursor, b.rcursor)
+    });
+    rows.into_iter().flat_map(move |(a, b)| {
+        (a.row..=b.row).filter_map(move |index| {
+            // A match ending at the start of the next hard line covers the newline only.
+            if index == b.row && index != a.row && b.column == 0 {
+                return None;
+            }
+            let row = &galley.rows[index];
+            let mut rect = row.rect;
+            if index == a.row {
+                rect.min.x = row.x_offset(a.column);
+            }
+            if index == b.row {
+                rect.max.x = row.x_offset(b.column);
+            }
+            rect.max.x = rect.max.x.max(rect.min.x + 2.0);
+            Some(rect.translate(origin.to_vec2()))
+        })
+    })
 }
 
 fn handle_keys(ui: &mut Ui, doc: &mut Document, prefs: &EditorPrefs) {
@@ -987,7 +1002,7 @@ pub fn move_line(doc: &mut Document, up: bool) {
     let byte = doc.byte_of(other, doc.cursor.column);
     doc.record_change(&before, cursor_before, byte);
     doc.requested_selection = Some((byte, byte));
-    doc.scroll_to_line = Some(other);
+    doc.scroll_to_byte = Some(byte);
 }
 
 fn selected_lines(doc: &Document) -> (usize, usize) {
@@ -1018,7 +1033,7 @@ pub fn goto_line(doc: &mut Document, line: usize) {
     let line = line.clamp(1, doc.line_count());
     let byte = doc.line_start(line);
     doc.requested_selection = Some((byte, byte));
-    doc.scroll_to_line = Some(line);
+    doc.scroll_to_byte = Some(byte);
 }
 
 /// Select the whole document (Ctrl+A and the menu entry).
@@ -1230,7 +1245,7 @@ fn paint_multi_cursors(
         let a = doc.snap(a);
         let b = doc.snap(b);
         if b > a {
-            if let Some(rect) = range_rect(doc, galley, origin, &(a..b)) {
+            for rect in range_rects(doc, galley, origin, &(a..b)) {
                 painter.rect_filled(rect, 2.0, sel_fill);
             }
         }
@@ -1355,20 +1370,18 @@ fn paint_hex_swatches(
     let mut first_visible = None;
     let mut last_visible = 1usize;
     let mut line_no = 1usize;
-    let mut first_row = true;
     for row in &galley.rows {
         let row_top = origin.y + row.rect.min.y;
         let row_bottom = origin.y + row.rect.max.y;
         if row_top > clip.bottom() {
             break;
         }
-        if first_row && row_bottom >= clip.top() {
+        if row_bottom >= clip.top() {
             if first_visible.is_none() {
                 first_visible = Some(line_no);
             }
             last_visible = line_no;
         }
-        first_row = row.ends_with_newline;
         if row.ends_with_newline {
             line_no += 1;
         }
@@ -1396,7 +1409,7 @@ fn paint_hex_swatches(
                 if next_ok && matches!(hex_len, 3 | 6 | 8) {
                     if let Some(color) = parse_hex_color(&bytes[hex_start..hex_end]) {
                         let abs = (range.start + i)..(range.start + hex_end);
-                        if let Some(rect) = range_rect(doc, galley, origin, &abs) {
+                        for rect in range_rects(doc, galley, origin, &abs) {
                             let bar = Rect::from_min_max(
                                 Pos2::new(rect.left(), rect.bottom() - 2.5),
                                 Pos2::new(rect.right(), rect.bottom()),
@@ -1458,6 +1471,108 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_editor_reflows_and_numbers_only_document_lines() {
+        let ctx = egui::Context::default();
+        let theme = Theme::new(true, Color32::from_rgb(103, 80, 164), 1.0, 14.0);
+        let mut cache = HighlightCache::default();
+        let text = format!(
+            "# Длинная строка {} конец\nвторая строка",
+            "длинноеслово".repeat(7)
+        );
+        let first_line_end = text.find('\n').unwrap();
+        let mut doc = doc_with(&text);
+        doc.language = Language::Markdown;
+
+        let mut frame = |width, word_wrap| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 420.0))),
+                ..Default::default()
+            };
+            let prefs = EditorPrefs {
+                word_wrap,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(ui, &theme, &mut doc, &prefs, &[], None, &mut cache);
+                });
+            });
+            let gutter_labels: Vec<_> = output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() != doc.text => {
+                        Some(text.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(gutter_labels, ["1", "2"]);
+            assert_eq!(doc.text, text);
+            assert_eq!(doc.line_count(), 2);
+            cache.galley.as_ref().unwrap().galley.clone()
+        };
+
+        let narrow = frame(154.0, true);
+        assert!(narrow.size().x <= 154.0 - 30.0 - GUTTER_TEXT_GAP - 12.0);
+        assert!(narrow.rows.len() > 2);
+        let wide = frame(340.0, true);
+        assert!(wide.rows.len() < narrow.rows.len());
+        assert_eq!(frame(154.0, false).rows.len(), 2);
+
+        let mut doc = doc_with(&text);
+        doc.ensure_index();
+        let rects: Vec<_> = range_rects(&doc, &narrow, Pos2::ZERO, &(0..first_line_end)).collect();
+        let last_row = narrow
+            .rows
+            .iter()
+            .position(|row| row.ends_with_newline)
+            .unwrap();
+        assert_eq!(rects.len(), last_row + 1);
+        assert!(rects
+            .windows(2)
+            .all(|pair| pair[0].bottom() <= pair[1].top()));
+    }
+
+    #[test]
+    fn scroll_request_reaches_match_on_wrapped_continuation() {
+        let ctx = egui::Context::default();
+        let theme = Theme::new(true, Color32::from_rgb(103, 80, 164), 1.0, 14.0);
+        let mut doc = doc_with(&format!("{}target", "word ".repeat(160)));
+        doc.scroll_to_byte = doc.text.find("target");
+        let mut cache = HighlightCache::default();
+        let mut scroll_id = Id::NULL;
+        for time in [0.0, 0.5, 1.0] {
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 160.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    scroll_id = ui.make_persistent_id(Id::new(("editor-scroll", doc.id)));
+                    show(
+                        ui,
+                        &theme,
+                        &mut doc,
+                        &EditorPrefs::default(),
+                        &[],
+                        None,
+                        &mut cache,
+                    );
+                });
+            });
+        }
+        let offset = egui::scroll_area::State::load(&ctx, scroll_id)
+            .unwrap()
+            .offset;
+        let galley = &cache.galley.as_ref().unwrap().galley;
+        let target = galley.pos_from_ccursor(CCursor::new(doc.text.find("target").unwrap()));
+        assert_eq!(offset.x, 0.0);
+        assert!((0.0..140.0).contains(&(target.center().y - offset.y)));
+    }
+
+    #[test]
     fn toggle_comment_adds_and_removes() {
         let mut doc = doc_with("fn main() {}\n");
         doc.cursor.line = 1;
@@ -1508,7 +1623,7 @@ mod tests {
         let mut doc = doc_with("a\nb\nc");
         goto_line(&mut doc, 2);
         assert_eq!(doc.requested_selection, Some((2, 2)));
-        assert_eq!(doc.scroll_to_line, Some(2));
+        assert_eq!(doc.scroll_to_byte, Some(2));
     }
 
     #[test]

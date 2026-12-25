@@ -230,10 +230,9 @@ impl FindState {
         if let Some(index) = next_match(&self.matches, from, forward, self.options.wrap) {
             self.current = Some(index);
             let range = self.matches[index].clone();
-            let line = doc.line_col(range.start).0;
             doc.requested_selection = Some((range.start, range.end));
             doc.selection = Some((range.start, range.end));
-            doc.scroll_to_line = Some(line);
+            doc.scroll_to_byte = Some(range.start);
         }
     }
 
@@ -481,7 +480,7 @@ impl NotepadApp {
                 doc.requested_selection = Some((byte, byte));
                 doc.selection = Some((byte, byte));
                 doc.update_cursor(byte, None);
-                doc.scroll_to_line = Some(file.line.max(1));
+                doc.scroll_to_byte = Some(byte);
                 self.docs.push(doc);
             }
         }
@@ -772,7 +771,7 @@ impl NotepadApp {
         doc.requested_selection = Some((byte, byte));
         doc.selection = Some((byte, byte));
         doc.update_cursor(byte, None);
-        doc.scroll_to_line = Some(tab.line.max(1));
+        doc.scroll_to_byte = Some(byte);
         self.docs.push(doc);
         self.active = self.docs.len() - 1;
         self.session_dirty = true;

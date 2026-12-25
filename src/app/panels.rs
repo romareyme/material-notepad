@@ -10,7 +10,7 @@ impl NotepadApp {
             .map(|d| matches!(d.language, Language::Markdown | Language::Csv))
             .unwrap_or(false)
             || self.preview_open;
-        let right_count = if show_preview_btn { 5.0 } else { 4.0 };
+        let right_count = if show_preview_btn { 6.0 } else { 5.0 };
         let right_width = right_count * 28.0 + 12.0;
         let left_width = 30.0;
         let tabs_width = (full.width() - left_width - right_width).max(80.0);
@@ -147,6 +147,17 @@ impl NotepadApp {
             .clicked()
         {
             self.preview_open = !self.preview_open;
+        }
+        if widgets::icon_button_small(
+            &mut right,
+            &theme,
+            crate::icons::WRAP_TEXT,
+            "Word wrap (Alt+Z)",
+            self.settings.word_wrap,
+        )
+        .clicked()
+        {
+            self.do_action(Action::ToggleWrap, ui.ctx());
         }
         if widgets::icon_button_small(&mut right, &theme, crate::icons::SEARCH, "Find", false)
             .clicked()
@@ -462,7 +473,7 @@ impl NotepadApp {
                     if let Some(doc) = self.active_doc_mut() {
                         let byte = doc.byte_of(line, column);
                         doc.requested_selection = Some((byte, byte));
-                        doc.scroll_to_line = Some(line);
+                        doc.scroll_to_byte = Some(byte);
                     }
                 }
             });

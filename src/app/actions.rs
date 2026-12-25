@@ -331,6 +331,10 @@ impl NotepadApp {
             }
             Action::ToggleWrap => {
                 self.settings.word_wrap = !self.settings.word_wrap;
+                if let Some(doc) = self.active_doc_mut() {
+                    doc.scroll_to_byte = Some(doc.byte_of(doc.cursor.line, doc.cursor.column));
+                }
+                self.session_dirty = true;
                 self.snackbar = Some(Snackbar {
                     text: format!(
                         "Word wrap {}",

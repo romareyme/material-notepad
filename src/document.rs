@@ -218,7 +218,7 @@ pub struct Document {
     line_starts: Vec<usize>,
     line_char_starts: Vec<usize>,
     indexed_revision: u64,
-    pub scroll_to_line: Option<usize>,
+    pub scroll_to_byte: Option<usize>,
     /// Current selection in byte offsets (start, end).
     pub selection: Option<(usize, usize)>,
     /// Selection requested by a command and applied by the editor widget.
@@ -258,7 +258,7 @@ impl Document {
             line_starts: vec![0],
             line_char_starts: vec![0],
             indexed_revision: 1,
-            scroll_to_line: None,
+            scroll_to_byte: None,
             selection: None,
             requested_selection: None,
             selection_sticky: false,

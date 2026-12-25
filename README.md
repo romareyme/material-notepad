@@ -47,7 +47,9 @@ What that buys you in practice:
 - **Syntax highlighting for 52 languages**, driven by a hand-written lexer: Rust, C, C++,
   C#, Java, Python, JavaScript, TypeScript, Go, Ruby, PHP, SQL, JSON, YAML, TOML, shell,
   HTML, CSS, Markdown and more.
-- Line numbers with the current line highlighted; optional word wrap.
+- Long lines wrap to the available editor width by default. Each document line keeps one
+  number, and its visual continuations leave the gutter blank. Toggle wrapping from the
+  toolbar or with `Alt+Z`.
 - Find and replace with regular expressions, whole-word and case modes, and match count.
 - **Find in files** across a folder, with a results list that jumps straight to the hit.
 - Go to line, duplicate/delete/move lines, toggle comment, indent and outdent selection.
@@ -105,6 +107,7 @@ What that buys you in practice:
 | Select all / undo / redo | `Ctrl+A` / `Ctrl+Z` / `Ctrl+Y` |
 | Zoom in / out / reset | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | Zoom with the wheel | `Ctrl` + mouse wheel |
+| Toggle word wrap | `Alt+Z` |
 | Find next / previous | `F3` / `Shift+F3` |
 | Menu bar | `F10` |
 | Settings | `Ctrl+,` |
