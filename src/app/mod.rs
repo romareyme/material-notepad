@@ -499,8 +499,10 @@ impl NotepadApp {
             }
             if let Some(mut doc) = restored {
                 self.next_doc_id += 1;
-                doc.encoding = file.encoding;
-                doc.eol = file.eol;
+                if doc.is_dirty() {
+                    doc.encoding = file.encoding;
+                    doc.eol = file.eol;
+                }
                 doc.pinned = file.pinned;
                 let byte = doc.byte_of(file.line.max(1), file.column.max(1));
                 doc.requested_selection = Some((byte, byte));

@@ -10,7 +10,7 @@ status strip - so the document gets the window.
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square)](#install)
 [![Rust](https://img.shields.io/badge/rust-1.100-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org)
-[![Tests](https://img.shields.io/badge/tests-61%20passing-1E8E3E?style=flat-square)](#build-from-source)
+[![Tests](https://img.shields.io/badge/tests-64%20passing-1E8E3E?style=flat-square)](#build-from-source)
 [![Audit](https://img.shields.io/badge/audit-0%20clippy%20warnings-1E8E3E?style=flat-square)](AUDIT.md)
 
 ![Material Notepad, dark theme](docs/screenshots/dark-editor.png)
@@ -37,7 +37,8 @@ What that buys you in practice:
 - **No administrator rights, ever.** The installer is per user; the portable build needs
   nothing at all.
 - **Text handling that respects the file.** UTF-8, UTF-8 with BOM, UTF-16 LE/BE and
-  Latin-1, with LF / CRLF / CR line endings detected per document and switchable.
+  Windows-1251 and Latin-1, with LF / CRLF / CR line endings detected per document and
+  switchable. XML files declaring Windows-1251 open and save in that encoding.
 
 ## Features
 

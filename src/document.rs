@@ -46,6 +46,7 @@ pub enum Encoding {
     Utf8Bom,
     Utf16Le,
     Utf16Be,
+    Windows1251,
     Latin1,
 }
 
@@ -56,18 +57,51 @@ impl Encoding {
             Encoding::Utf8Bom => "UTF-8 BOM",
             Encoding::Utf16Le => "UTF-16 LE",
             Encoding::Utf16Be => "UTF-16 BE",
-            Encoding::Latin1 => "ANSI",
+            Encoding::Windows1251 => "Windows-1251",
+            Encoding::Latin1 => "ISO-8859-1",
         }
     }
 
-    pub fn all() -> [Encoding; 5] {
+    pub fn all() -> [Encoding; 6] {
         [
             Encoding::Utf8,
             Encoding::Utf8Bom,
             Encoding::Utf16Le,
             Encoding::Utf16Be,
+            Encoding::Windows1251,
             Encoding::Latin1,
         ]
+    }
+}
+
+/// An XML declaration is ASCII even when the document uses a legacy code page.
+fn xml_encoding_name(bytes: &[u8]) -> Option<&str> {
+    if !bytes.starts_with(b"<?xml") {
+        return None;
+    }
+    static DECLARATION: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(
+            r#"(?x)\A<\?xml[\x20\t\r\n]+version[\x20\t\r\n]*=[\x20\t\r\n]*
+            (?: "1\.[0-9]+" | '1\.[0-9]+' )[\x20\t\r\n]+encoding[\x20\t\r\n]*=[\x20\t\r\n]*
+            (?: "([A-Za-z][A-Za-z0-9._-]*)" | '([A-Za-z][A-Za-z0-9._-]*)' )
+            (?: [\x20\t\r\n]+standalone[\x20\t\r\n]*=[\x20\t\r\n]*(?: "(?:yes|no)" | '(?:yes|no)' ) )?
+            [\x20\t\r\n]* \?>"#,
+        ).expect("valid XML declaration pattern")
+    });
+    let captures = DECLARATION.captures(bytes)?;
+    std::str::from_utf8(captures.get(1).or_else(|| captures.get(2))?.as_bytes()).ok()
+}
+
+fn xml_legacy_encoding(name: &str) -> Option<Encoding> {
+    if ["windows-1251", "cp1251", "x-cp1251"]
+        .iter()
+        .any(|label| name.eq_ignore_ascii_case(label))
+    {
+        Some(Encoding::Windows1251)
+    } else if name.eq_ignore_ascii_case("iso-8859-1") {
+        Some(Encoding::Latin1)
+    } else {
+        None
     }
 }
 
@@ -82,6 +116,16 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding, Eol) {
         (decode_utf16(rest, true), Encoding::Utf16Le)
     } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         (decode_utf16(rest, false), Encoding::Utf16Be)
+    } else if let Some(encoding) = xml_encoding_name(bytes).and_then(xml_legacy_encoding) {
+        let text = if encoding == Encoding::Windows1251 {
+            encoding_rs::WINDOWS_1251
+                .decode_without_bom_handling(bytes)
+                .0
+                .into_owned()
+        } else {
+            bytes.iter().map(|b| char::from(*b)).collect()
+        };
+        (text, encoding)
     } else if let Ok(text) = std::str::from_utf8(bytes) {
         (text.to_owned(), Encoding::Utf8)
     } else {
@@ -146,14 +190,25 @@ fn normalize_eol(text: &str) -> String {
 }
 
 /// Encode text for writing, applying the requested line endings.
-pub fn encode(text: &str, encoding: Encoding, eol: Eol) -> Vec<u8> {
+fn encode(text: &str, encoding: Encoding, eol: Eol) -> io::Result<Vec<u8>> {
+    if let Some(name) = xml_encoding_name(text.as_bytes()) {
+        let legacy = xml_legacy_encoding(name);
+        if legacy.is_some_and(|declared| declared != encoding)
+            || (encoding == Encoding::Windows1251 && legacy != Some(encoding))
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
+                "XML declares {name}, but the selected encoding is {}. Update the XML declaration or choose a matching encoding.",
+                encoding.label()
+            )));
+        }
+    }
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let with_eol = if eol == Eol::Lf {
         normalized
     } else {
         normalized.replace('\n', eol.sequence())
     };
-    match encoding {
+    Ok(match encoding {
         Encoding::Utf8 => with_eol.into_bytes(),
         Encoding::Utf8Bom => {
             let mut out = vec![0xEF, 0xBB, 0xBF];
@@ -174,11 +229,19 @@ pub fn encode(text: &str, encoding: Encoding, eol: Eol) -> Vec<u8> {
             }
             out
         }
+        Encoding::Windows1251 => {
+            let (bytes, _, had_errors) = encoding_rs::WINDOWS_1251.encode(&with_eol);
+            if had_errors {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    "Some characters cannot be saved in Windows-1251. Remove them or select UTF-8 and update any XML encoding declaration."));
+            }
+            bytes.into_owned()
+        }
         Encoding::Latin1 => with_eol
             .chars()
             .map(|c| if (c as u32) < 256 { c as u8 } else { b'?' })
             .collect(),
-    }
+    })
 }
 
 /// Cursor data mirrored from the editor widget for the status bar.
@@ -443,24 +506,28 @@ impl Document {
             Some(path) => path.clone(),
             None => return Err(io::Error::other("document has no path")),
         };
-        let bytes = encode(&self.text, self.encoding, self.eol);
+        self.save_to(&path)
+    }
+
+    fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        let bytes = encode(&self.text, self.encoding, self.eol)?;
         // Write to a sibling file and rename it into place, so a crash mid-write
         // cannot leave a truncated document behind.
         let temp = path.with_extension("mn-save");
         fs::write(&temp, &bytes)?;
-        match fs::rename(&temp, &path) {
+        match fs::rename(&temp, path) {
             Ok(()) => {}
             Err(_) => {
                 // rename across filesystems or a locked target: fall back to a
                 // direct write, which is still better than losing the save.
-                let result = fs::write(&path, &bytes);
+                let result = fs::write(path, &bytes);
                 let _ = fs::remove_file(&temp);
                 result?;
             }
         }
         self.saved_revision = self.revision;
         self.saved_at = Some(SystemTime::now());
-        let meta = fs::metadata(&path).ok();
+        let meta = fs::metadata(path).ok();
         self.file_mtime = meta.as_ref().and_then(|m| m.modified().ok());
         self.file_len = meta.as_ref().map(|m| m.len());
         self.external_change = false;
@@ -468,6 +535,7 @@ impl Document {
     }
 
     pub fn save_as(&mut self, path: &Path) -> io::Result<()> {
+        self.save_to(path)?;
         self.path = Some(path.to_path_buf());
         self.title = path
             .file_name()
@@ -478,7 +546,7 @@ impl Document {
             &self.text,
             path.file_name().and_then(|n| n.to_str()),
         );
-        self.save()
+        Ok(())
     }
 
     /// Compare the on-disk timestamp with the one captured at load/save.
@@ -647,7 +715,7 @@ mod tests {
         assert_eq!(text, "a\nb\nc");
         assert_eq!(enc, Encoding::Utf8);
         assert_eq!(eol, Eol::CrLf);
-        let bytes = encode(&text, enc, eol);
+        let bytes = encode(&text, enc, eol).unwrap();
         assert_eq!(bytes, b"a\r\nb\r\nc");
     }
 
@@ -655,7 +723,10 @@ mod tests {
     fn round_trips_encodings() {
         let sample = "h\u{e9}llo \u{2192} \u{43c}\u{438}\u{440}\n";
         for enc in Encoding::all() {
-            let bytes = encode(sample, enc, Eol::Lf);
+            if enc == Encoding::Windows1251 {
+                continue; // Single-byte XML encodings are covered by the byte fixtures below.
+            }
+            let bytes = encode(sample, enc, Eol::Lf).unwrap();
             let (text, decoded, _) = decode(&bytes);
             if enc == Encoding::Latin1 {
                 assert_eq!(decoded, Encoding::Latin1);
@@ -663,6 +734,65 @@ mod tests {
                 assert_eq!(text, sample, "encoding {enc:?}");
             }
         }
+    }
+
+    const CP1251_XML: &[u8] = b"<?xml version=\"1.0\" encoding=\"WINDOWS-1251\"?>\r\n<\xD2\xE5\xF1\xF2>\xA8\xE6</\xD2\xE5\xF1\xF2>\r\n";
+
+    #[test]
+    fn windows_1251_xml_opens_saves_and_reloads_without_changing_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("sample.xml");
+        let copy = dir.path().join("copy.xml");
+        fs::write(&original, CP1251_XML).unwrap();
+        let mut doc = Document::from_path(1, &original).unwrap();
+        assert_eq!(doc.encoding, Encoding::Windows1251);
+        assert_eq!(doc.eol, Eol::CrLf);
+        assert!(doc.text.contains("<Тест>Ёж</Тест>\n"));
+        assert!(!doc.is_dirty());
+        doc.save().unwrap();
+        doc.save_as(&copy).unwrap();
+        assert_eq!(fs::read(original).unwrap(), CP1251_XML);
+        assert_eq!(fs::read(copy).unwrap(), CP1251_XML);
+        doc.set_text("local edit".to_owned());
+        doc.reload().unwrap();
+        assert_eq!(doc.encoding, Encoding::Windows1251);
+        assert!(doc.text.contains("<Тест>Ёж</Тест>\n"));
+    }
+
+    #[test]
+    fn xml_declaration_selects_code_page_even_for_valid_utf8_bytes() {
+        let bytes =
+            b"<?xml version='1.0'\n encoding = 'cp1251' standalone='yes'?>\n<t>\xD0\xB0</t>";
+        assert!(std::str::from_utf8(bytes).is_ok());
+        let (text, encoding, eol) = decode(bytes);
+        assert_eq!(encoding, Encoding::Windows1251);
+        assert!(text.ends_with("<t>Р°</t>"));
+        assert_eq!(encode(&text, encoding, eol).unwrap(), bytes);
+
+        let (text, encoding, _) = decode(b"<?xml-stylesheet encoding='cp1251'?>\n<t>\xD0\xB0</t>");
+        assert_eq!(encoding, Encoding::Utf8);
+        assert!(text.ends_with("<t>а</t>"));
+    }
+
+    #[test]
+    fn windows_1251_save_errors_leave_original_file_and_path_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("sample.xml");
+        let copy = dir.path().join("copy.xml");
+        fs::write(&original, CP1251_XML).unwrap();
+        let mut doc = Document::from_path(1, &original).unwrap();
+        let edited = doc.text.replace("Ёж", "雪");
+        doc.set_text(edited);
+        assert!(doc.save().is_err());
+        assert!(doc.save_as(&copy).is_err());
+        assert_eq!(doc.path.as_deref(), Some(original.as_path()));
+        assert!(doc.is_dirty());
+        assert!(!copy.exists());
+
+        doc.reload().unwrap();
+        doc.encoding = Encoding::Utf8;
+        assert!(doc.save().is_err());
+        assert_eq!(fs::read(original).unwrap(), CP1251_XML);
     }
 
     #[test]
