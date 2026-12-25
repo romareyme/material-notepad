@@ -2,8 +2,10 @@
 
 mod actions;
 mod dialogs;
+mod find_bar;
 mod menus;
 mod panels;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +18,7 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, Vec2,
 };
 
-use crate::document::{CursorInfo, Document, Encoding, Eol};
+use crate::document::{Document, Encoding, Eol};
 use crate::editor::{self, EditorPrefs, HighlightCache};
 use crate::files::{find_in_files, FileHit, FileTree};
 use crate::highlight::Language;
@@ -35,6 +37,8 @@ enum Side {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuKind {
     Main,
+    ViewOptions,
+    Tabs,
     Encoding,
     Eol,
     Language,
@@ -120,6 +124,7 @@ enum Action {
     ToggleZenMode,
     ToggleAlwaysOnTop,
     TogglePreview,
+    ToggleTheme,
     CompareTabs,
     TogglePinTab,
     ShowStats,
@@ -164,6 +169,17 @@ struct FindState {
 }
 
 impl FindState {
+    const QUERY_ID: &'static str = "find-query";
+    const REPLACEMENT_ID: &'static str = "replace-field";
+
+    fn has_text_focus(&self, ctx: &egui::Context) -> bool {
+        self.open
+            && ctx.memory(|m| {
+                m.has_focus(Id::new(Self::QUERY_ID))
+                    || (self.replace && m.has_focus(Id::new(Self::REPLACEMENT_ID)))
+            })
+    }
+
     fn new() -> Self {
         Self {
             open: false,
@@ -194,6 +210,9 @@ impl FindState {
         {
             return;
         }
+        let changed_query = self.last_doc != doc.id
+            || self.last_query != self.query
+            || self.last_options != self.options;
         self.matches = self.finder.matches(&doc.text, &self.query, &self.options);
         self.error = self.finder.error().map(str::to_owned);
         self.last_query = self.query.clone();
@@ -202,11 +221,7 @@ impl FindState {
         self.last_doc = doc.id;
         if self.matches.is_empty() {
             self.current = None;
-        } else if self
-            .current
-            .map(|c| c >= self.matches.len())
-            .unwrap_or(true)
-        {
+        } else if changed_query || self.current.is_none_or(|c| c >= self.matches.len()) {
             self.current = Some(0);
         }
     }
@@ -214,6 +229,7 @@ impl FindState {
     /// Close the bar and drop the highlights it painted.
     fn close(&mut self) {
         self.open = false;
+        self.focus_query = false;
         self.matches.clear();
         self.current = None;
         self.last_revision = 0;
@@ -269,7 +285,7 @@ impl FindState {
     }
 
     fn replace_all(&mut self, doc: &mut Document) -> usize {
-        if self.query.is_empty() {
+        if self.matches.is_empty() {
             return 0;
         }
         let replacement = self.replacement.clone();
@@ -335,6 +351,7 @@ pub struct NotepadApp {
     side_open: bool,
     zen_mode: bool,
     preview_open: bool,
+    narrow_preview_visible: bool,
     diff_pair: Option<(usize, usize)>,
     applied_topmost: Option<bool>,
     dragging_tab: Option<usize>,
@@ -363,7 +380,21 @@ pub struct NotepadApp {
 
 impl NotepadApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, files: Vec<PathBuf>) -> Self {
-        let system_accent = session::read_windows_accent_color();
+        let mut app =
+            Self::from_settings(&cc.egui_ctx, settings, session::read_windows_accent_color());
+        if files.is_empty() {
+            app.restore_session();
+        } else {
+            app.open_startup_files(files);
+        }
+        app
+    }
+
+    fn from_settings(
+        ctx: &egui::Context,
+        settings: Settings,
+        system_accent: Option<[u8; 3]>,
+    ) -> Self {
         let seed_color = settings.effective_seed_color(system_accent);
         let theme = Theme::new(
             settings.dark_mode,
@@ -371,9 +402,9 @@ impl NotepadApp {
             settings.ui_scale,
             settings.editor_font_size,
         );
-        theme.apply(&cc.egui_ctx);
+        theme.apply(ctx);
 
-        let mut app = Self {
+        Self {
             docs: Vec::new(),
             active: 0,
             next_doc_id: 1,
@@ -393,6 +424,7 @@ impl NotepadApp {
             side_open: false,
             zen_mode: false,
             preview_open: false,
+            narrow_preview_visible: false,
             diff_pair: None,
             applied_topmost: None,
             dragging_tab: None,
@@ -414,13 +446,7 @@ impl NotepadApp {
             closed_tabs: Vec::new(),
             window_title: String::new(),
             focused_doc: None,
-        };
-        if files.is_empty() {
-            app.restore_session();
-        } else {
-            app.open_startup_files(files);
         }
-        app
     }
 
     /// Open files or folders passed on the command line instead of the previous session.
@@ -747,8 +773,7 @@ impl NotepadApp {
         if restored.is_none() {
             if let Some(text) = session::read_backup(&tab.backup) {
                 self.untitled_counter += 1;
-                let mut doc =
-                    Document::untitled(self.next_doc_id, self.untitled_counter);
+                let mut doc = Document::untitled(self.next_doc_id, self.untitled_counter);
                 doc.set_text(text);
                 doc.saved_revision = 0;
                 doc.backup_name = Some(tab.backup.clone());

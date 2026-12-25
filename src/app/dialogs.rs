@@ -51,7 +51,7 @@ impl NotepadApp {
             Dialog::About => {
                 centered_area(ctx, 460.0, |ui| {
                     ui.vertical_centered(|ui| {
-                        widgets::logo(ui, &theme, 64.0);
+                        widgets::logo(ui, 64.0);
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new("Material Notepad")
@@ -100,7 +100,7 @@ impl NotepadApp {
                         ("New / Open / Save", "Ctrl+N / Ctrl+O / Ctrl+S"),
                         ("Save as", "Ctrl+Shift+S"),
                         ("Close tab / all", "Ctrl+W / Ctrl+Shift+W"),
-        ("Reopen closed tab", "Ctrl+Shift+T"),
+                        ("Reopen closed tab", "Ctrl+Shift+T"),
                         ("Next / previous tab", "Ctrl+Tab / Ctrl+Shift+Tab"),
                         ("Find / replace", "Ctrl+F / Ctrl+H"),
                         ("Find next / previous", "F3 / Shift+F3"),

@@ -15,6 +15,7 @@ use crate::theme::SEEDS;
 use eframe::egui::Color32;
 
 pub const APP_NAME: &str = "MaterialNotepad";
+pub const DEFAULT_PREVIEW_FRACTION: f32 = 0.38;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,6 +34,7 @@ pub struct Settings {
     pub restore_session: bool,
     pub auto_save: bool,
     pub always_on_top: bool,
+    pub preview_fraction: f32,
     pub recent: Vec<String>,
     pub last_folder: Option<String>,
 }
@@ -52,6 +54,7 @@ impl Default for Settings {
             restore_session: true,
             auto_save: false,
             always_on_top: false,
+            preview_fraction: DEFAULT_PREVIEW_FRACTION,
             recent: Vec::new(),
             last_folder: None,
         }
@@ -76,6 +79,7 @@ impl Settings {
         self.ui_scale = self.ui_scale.clamp(0.75, 1.75);
         self.editor_font_size = self.editor_font_size.clamp(9.0, 32.0);
         self.tab_width = self.tab_width.clamp(1, 16);
+        self.preview_fraction = self.preview_fraction.clamp(0.15, 0.85);
         self.recent.truncate(12);
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|path| seen.insert(path.clone()));

@@ -5,15 +5,15 @@ impl NotepadApp {
         let theme = self.theme.clone();
         let full = ui.available_rect_before_wrap();
         let height = full.height();
-        let show_preview_btn = self
+        let preview_supported = self
             .active_doc()
             .map(|d| matches!(d.language, Language::Markdown | Language::Csv))
-            .unwrap_or(false)
-            || self.preview_open;
-        let right_count = if show_preview_btn { 6.0 } else { 5.0 };
+            .unwrap_or(false);
+        let right_count = if preview_supported { 4.0 } else { 3.0 };
         let right_width = right_count * 28.0 + 12.0;
         let left_width = 30.0;
-        let tabs_width = (full.width() - left_width - right_width).max(80.0);
+        let tab_actions_width = 62.0;
+        let tabs_width = (full.width() - left_width - right_width - tab_actions_width).max(0.0);
 
         let mut left = ui.child_ui(
             Rect::from_min_size(full.min, Vec2::new(left_width, height)),
@@ -34,7 +34,6 @@ impl NotepadApp {
         let mut close: Option<usize> = None;
         let mut context_menu: Option<(usize, Rect)> = None;
         let mut swap_tabs: Option<(usize, usize)> = None;
-        let mut add = false;
         let mut tab_rects: Vec<Rect> = Vec::with_capacity(self.docs.len());
         ScrollArea::horizontal()
             .id_source("tabs")
@@ -43,16 +42,17 @@ impl NotepadApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (index, doc) in self.docs.iter().enumerate() {
-                        let tab = widgets::tab_compact(
-                            ui,
-                            &theme,
-                            &doc.title,
-                            doc.is_dirty(),
-                            index == self.active,
-                            doc.pinned,
-                            true,
-                        );
+                        let icon = crate::icons::file_texture(ui.ctx(), &doc.title);
+                        let tab = widgets::tab_compact(ui, &theme, doc, index == self.active, icon);
                         tab_rects.push(tab.response.rect);
+                        if index == self.active && self.focused_doc != Some(doc.id) {
+                            tab.response.scroll_to_me(None);
+                        }
+                        if let Some(path) = &doc.path {
+                            tab.response
+                                .clone()
+                                .on_hover_text(path.display().to_string());
+                        }
                         if tab.response.drag_started_by(egui::PointerButton::Primary) {
                             self.dragging_tab = Some(index);
                         }
@@ -69,13 +69,35 @@ impl NotepadApp {
                             close = Some(index);
                         }
                     }
-                    if widgets::icon_button_small(ui, &theme, crate::icons::ADD, "New tab", false)
-                        .clicked()
-                    {
-                        add = true;
-                    }
                 });
             });
+
+        let mut tab_actions = ui.child_ui(
+            Rect::from_min_size(
+                Pos2::new(tabs_origin.x + tabs_width, full.top()),
+                Vec2::new(tab_actions_width, height),
+            ),
+            Layout::left_to_right(Align::Center),
+        );
+        tab_actions.spacing_mut().item_spacing.x = 2.0;
+        let add = widgets::icon_button_small(
+            &mut tab_actions,
+            &theme,
+            crate::icons::ADD,
+            "New tab (Ctrl+N)",
+            false,
+        )
+        .clicked();
+        let tab_menu = widgets::icon_button_small(
+            &mut tab_actions,
+            &theme,
+            crate::icons::EXPAND_MORE,
+            "Open tabs",
+            self.menu == Some(MenuKind::Tabs),
+        );
+        if tab_menu.clicked() {
+            self.open_menu(MenuKind::Tabs, tab_menu.rect, ui);
+        }
 
         if let Some(drag_idx) = self.dragging_tab {
             if ui.input(|i| i.pointer.primary_down()) {
@@ -98,45 +120,21 @@ impl NotepadApp {
         }
 
         let mut right = ui.child_ui(
-            Rect::from_min_max(Pos2::new(tabs_origin.x + tabs_width, full.min.y), full.max),
+            Rect::from_min_max(Pos2::new(full.right() - right_width, full.min.y), full.max),
             Layout::right_to_left(Align::Center),
         );
         right.spacing_mut().item_spacing.x = 2.0;
-        if widgets::icon_button_small(
+        let more = widgets::icon_button_small(
             &mut right,
             &theme,
-            crate::icons::SETTINGS,
-            "Preferences",
-            false,
-        )
-        .clicked()
-        {
-            self.dialog = Some(Dialog::Settings {
-                draft: self.settings.clone(),
-            });
+            crate::icons::MORE_VERT,
+            "View options and preferences",
+            self.menu == Some(MenuKind::ViewOptions),
+        );
+        if more.clicked() {
+            self.open_menu(MenuKind::ViewOptions, more.rect, ui);
         }
-        let theme_icon = if self.settings.dark_mode {
-            crate::icons::LIGHT_MODE
-        } else {
-            crate::icons::DARK_MODE
-        };
-        if widgets::icon_button_small(&mut right, &theme, theme_icon, "Toggle theme", false)
-            .clicked()
-        {
-            self.settings.dark_mode = !self.settings.dark_mode;
-        }
-        if widgets::icon_button_small(
-            &mut right,
-            &theme,
-            crate::icons::PIN,
-            "Always on top",
-            self.settings.always_on_top,
-        )
-        .clicked()
-        {
-            self.settings.always_on_top = !self.settings.always_on_top;
-        }
-        if show_preview_btn
+        if preview_supported
             && widgets::icon_button_small(
                 &mut right,
                 &theme,
@@ -146,7 +144,7 @@ impl NotepadApp {
             )
             .clicked()
         {
-            self.preview_open = !self.preview_open;
+            self.do_action(Action::TogglePreview, ui.ctx());
         }
         if widgets::icon_button_small(
             &mut right,
@@ -159,11 +157,16 @@ impl NotepadApp {
         {
             self.do_action(Action::ToggleWrap, ui.ctx());
         }
-        if widgets::icon_button_small(&mut right, &theme, crate::icons::SEARCH, "Find", false)
-            .clicked()
+        if widgets::icon_button_small(
+            &mut right,
+            &theme,
+            crate::icons::SEARCH,
+            "Find (Ctrl+F)",
+            self.find.open,
+        )
+        .clicked()
         {
-            self.find.open = true;
-            self.find.focus_query = true;
+            self.do_action(Action::Find, ui.ctx());
         }
 
         if let Some((a, b)) = swap_tabs {
@@ -479,373 +482,12 @@ impl NotepadApp {
             });
     }
 
-    // ---------------------------------------------------------------- editor
-
-    pub(super) fn editor_area(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        let s = theme.scheme;
-        if self.docs.is_empty() {
-            self.empty_state(ui);
-            return;
-        }
-        if self.active >= self.docs.len() {
-            self.active = self.docs.len() - 1;
-        }
-        let doc_id = self.docs[self.active].id;
-        // Focus the editor of the document shown on screen, so typing (and Enter)
-        // works straight after launch, opening a file or switching tabs.
-        if self.focused_doc != Some(doc_id) {
-            let id = Id::new(("editor", doc_id));
-            ui.ctx().memory_mut(|memory| memory.request_focus(id));
-            self.focused_doc = Some(doc_id);
-        }
-
-        // External change banner.
-        if self.docs[self.active].external_change {
-            Frame::none()
-                .fill(s.tertiary_container)
-                .rounding(widgets::RADIUS_MEDIUM)
-                .inner_margin(Margin::symmetric(14.0, 8.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::icon(ui, crate::icons::WARNING, 18.0, s.on_tertiary_container);
-                        ui.label(
-                            RichText::new("This file changed on disk.")
-                                .font(theme.type_scale.label_medium.clone())
-                                .color(s.on_tertiary_container),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::text_button(ui, &theme, "Ignore").clicked() {
-                                self.docs[self.active].external_change = false;
-                            }
-                            if widgets::text_button(ui, &theme, "Reload").clicked() {
-                                let _ = self.docs[self.active].reload();
-                                self.find.last_revision = 0;
-                            }
-                        });
-                    });
-                });
-            ui.add_space(6.0);
-        }
-
-        let prefs = self.editor_prefs();
-        let active = self.active;
-        self.find.refresh(&self.docs[active]);
-
-        if let Some((a, b)) = self.diff_pair {
-            if let (Some(left), Some(right)) = (self.docs.get(a), self.docs.get(b)) {
-                let left_title = left.title.clone();
-                let left_text = left.text.clone();
-                let right_title = right.title.clone();
-                let right_text = right.text.clone();
-                let mut close_diff = false;
-                Frame::none()
-                    .fill(s.surface_container_lowest)
-                    .inner_margin(Margin::same(10.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if widgets::outlined_button(ui, &theme, "Close diff").clicked() {
-                                close_diff = true;
-                            }
-                        });
-                        ui.add_space(6.0);
-                        preview::show_diff_view(
-                            ui,
-                            &theme,
-                            &left_title,
-                            &left_text,
-                            &right_title,
-                            &right_text,
-                        );
-                    });
-                if close_diff {
-                    self.diff_pair = None;
-                }
-                return;
-            } else {
-                self.diff_pair = None;
-            }
-        }
-
-        let show_preview = self.preview_open
-            && matches!(
-                self.docs[active].language,
-                Language::Markdown | Language::Csv
-            );
-
-        if show_preview {
-            let total_w = ui.available_width();
-            let half_w = (total_w - 6.0).max(200.0) * 0.5;
-            let height = ui.available_height() - 4.0;
-            ui.horizontal(|ui| {
-                ui.allocate_ui(Vec2::new(half_w, height), |ui| {
-                    Frame::none()
-                        .fill(s.surface_container_lowest)
-                        .inner_margin(Margin::same(0.0))
-                        .show(ui, |ui| {
-                            ui.set_min_height(height);
-                            let current_match = self.find.current;
-                            let doc = &mut self.docs[active];
-                            let event = editor::show(
-                                ui,
-                                &self.theme,
-                                doc,
-                                &prefs,
-                                &self.find.matches,
-                                current_match,
-                                &mut self.highlight,
-                            );
-                            if event.changed {
-                                self.find.last_revision = 0;
-                                self.session_dirty = true;
-                            }
-                        });
-                });
-                ui.allocate_ui(Vec2::new(half_w, height), |ui| {
-                    ui.set_min_height(height);
-                    let lang = self.docs[active].language;
-                    let text = &self.docs[active].text;
-                    match lang {
-                        Language::Markdown => preview::show_markdown_preview(ui, &theme, text),
-                        Language::Csv => preview::show_csv_preview(ui, &theme, text),
-                        _ => {}
-                    }
-                });
-            });
-        } else {
-            Frame::none()
-                .fill(s.surface_container_lowest)
-                .inner_margin(Margin::same(0.0))
-                .show(ui, |ui| {
-                    ui.set_min_height(ui.available_height() - 4.0);
-                    let current_match = self.find.current;
-                    let (docs, find, highlight, theme, prefs) = (
-                        &mut self.docs,
-                        &mut self.find,
-                        &mut self.highlight,
-                        &self.theme,
-                        &prefs,
-                    );
-                    let doc = &mut docs[active];
-                    let event = editor::show(
-                        ui,
-                        theme,
-                        doc,
-                        prefs,
-                        &find.matches,
-                        current_match,
-                        highlight,
-                    );
-                    if event.changed {
-                        find.last_revision = 0;
-                        self.session_dirty = true;
-                    }
-                });
-        }
-
-        // Floating find bar.
-        if self.find.open && self.docs.get(active).is_some() {
-            self.find_bar(ui);
-        }
-    }
-
-    fn find_bar(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme.clone();
-        let s = theme.scheme;
-        let editor_rect = ui.max_rect();
-        let width = 520.0_f32.min(editor_rect.width() - 48.0).max(340.0);
-        let pos = Pos2::new(editor_rect.right() - width - 24.0, editor_rect.top() + 12.0);
-        let query_id = Id::new("find-query");
-        let mut close = false;
-        let mut step: Option<bool> = None;
-        let mut replace_one = false;
-        let mut replace_everything = false;
-        let mut enter = false;
-
-        egui::Area::new(Id::new("find-bar"))
-            .order(Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                Frame::none()
-                    .fill(s.surface_container_high)
-                    .rounding(widgets::RADIUS_LARGE)
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 6.0),
-                        blur: 22.0,
-                        spread: 0.0,
-                        color: s.shadow_color(self.theme.dark),
-                    })
-                    .inner_margin(Margin::same(14.0))
-                    .show(ui, |ui| {
-                        ui.set_width(width - 28.0);
-                        ui.horizontal(|ui| {
-                            let field_width = width - 160.0;
-                            let response = widgets::text_field(
-                                ui,
-                                &theme,
-                                query_id,
-                                &mut self.find.query,
-                                "Find",
-                                field_width,
-                            );
-                            if self.find.focus_query {
-                                response.request_focus();
-                                self.find.focus_query = false;
-                            }
-                            if response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                enter = true;
-                            }
-                            let count = match (self.find.matches.len(), self.find.current) {
-                                (0, _) => "0/0".to_owned(),
-                                (total, Some(current)) => format!("{}/{}", current + 1, total),
-                                (total, None) => format!("0/{total}"),
-                            };
-                            widgets::caption(ui, &theme, &count, s.on_surface_variant);
-                            if widgets::icon_button(
-                                ui,
-                                &theme,
-                                crate::icons::ARROW_UP,
-                                "Previous (Shift+F3)",
-                                false,
-                            )
-                            .clicked()
-                            {
-                                step = Some(false);
-                            }
-                            if widgets::icon_button(
-                                ui,
-                                &theme,
-                                crate::icons::ARROW_DOWN,
-                                "Next (F3)",
-                                false,
-                            )
-                            .clicked()
-                            {
-                                step = Some(true);
-                            }
-                            if widgets::icon_button(ui, &theme, crate::icons::CLOSE, "Close", false)
-                                .clicked()
-                            {
-                                close = true;
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            if widgets::chip(ui, &theme, "Aa", self.find.options.case_sensitive)
-                                .clicked()
-                            {
-                                self.find.options.case_sensitive =
-                                    !self.find.options.case_sensitive;
-                                self.find.last_revision = 0;
-                            }
-                            if widgets::chip(ui, &theme, "Word", self.find.options.whole_word)
-                                .clicked()
-                            {
-                                self.find.options.whole_word = !self.find.options.whole_word;
-                                self.find.last_revision = 0;
-                            }
-                            if widgets::chip(ui, &theme, "Regex", self.find.options.regex).clicked()
-                            {
-                                self.find.options.regex = !self.find.options.regex;
-                                self.find.last_revision = 0;
-                            }
-                            if widgets::chip(ui, &theme, "Wrap", self.find.options.wrap).clicked() {
-                                self.find.options.wrap = !self.find.options.wrap;
-                                self.find.last_revision = 0;
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::text_button(
-                                    ui,
-                                    &theme,
-                                    if self.find.replace {
-                                        "Hide replace"
-                                    } else {
-                                        "Replace"
-                                    },
-                                )
-                                .clicked()
-                                {
-                                    self.find.replace = !self.find.replace;
-                                }
-                            });
-                        });
-                        if let Some(error) = &self.find.error {
-                            ui.label(
-                                RichText::new(format!("Invalid pattern: {error}"))
-                                    .font(theme.type_scale.label_small.clone())
-                                    .color(s.error),
-                            );
-                        }
-                        if self.find.replace {
-                            ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                widgets::text_field(
-                                    ui,
-                                    &theme,
-                                    Id::new("replace-field"),
-                                    &mut self.find.replacement,
-                                    "Replace with",
-                                    width - 210.0,
-                                );
-                                if widgets::tonal_button(ui, &theme, "Replace", None).clicked() {
-                                    replace_one = true;
-                                }
-                                if widgets::filled_button(ui, &theme, "All", None).clicked() {
-                                    replace_everything = true;
-                                }
-                            });
-                        }
-                    });
-            });
-
-        if close {
-            self.find.close();
-        }
-        if let Some(forward) = step {
-            let active = self.active;
-            if let Some(doc) = self.docs.get_mut(active) {
-                self.find.refresh(doc);
-                self.find.step(doc, forward);
-            }
-        }
-        if enter {
-            let active = self.active;
-            if let Some(doc) = self.docs.get_mut(active) {
-                self.find.refresh(doc);
-                self.find.step(doc, true);
-            }
-        }
-        if replace_one {
-            let active = self.active;
-            if let Some(doc) = self.docs.get_mut(active) {
-                if self.find.replace_current(doc) {
-                    self.session_dirty = true;
-                }
-            }
-        }
-        if replace_everything {
-            let active = self.active;
-            if let Some(doc) = self.docs.get_mut(active) {
-                let count = self.find.replace_all(doc);
-                if count > 0 {
-                    self.snackbar = Some(Snackbar {
-                        text: format!(
-                            "Replaced {count} occurrence{}",
-                            if count == 1 { "" } else { "s" }
-                        ),
-                        created: Instant::now(),
-                    });
-                    self.session_dirty = true;
-                }
-            }
-        }
-    }
-
-    fn empty_state(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn empty_state(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let s = theme.scheme;
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.18);
-            widgets::logo(ui, &theme, 84.0);
+            widgets::logo(ui, 84.0);
             ui.add_space(16.0);
             ui.label(
                 RichText::new("Nothing open")
@@ -895,134 +537,136 @@ impl NotepadApp {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let s = theme.scheme;
-        let Some(doc) = self.active_doc() else {
-            return;
+        let Some(doc) = self.active_doc() else { return };
+        let cursor = doc.cursor;
+        let rect = ui.max_rect().intersect(ui.clip_rect());
+        let layout = |label: &str, color| {
+            ui.fonts(|fonts| {
+                fonts.layout_no_wrap(
+                    label.to_owned(),
+                    theme.type_scale.label_small.clone(),
+                    color,
+                )
+            })
         };
-        let cursor: CursorInfo = doc.cursor;
-        let lines = doc.line_count();
-        let words = doc.text.split_whitespace().count();
-        let bytes = doc.text.len();
-        let multi = doc.multi_cursors.len();
-        let encoding = doc.encoding;
-        let eol = doc.eol;
-        let language = doc.language;
-
-        // Painted by hand so the text sits exactly in the middle of the strip:
-        // the panel's layout would otherwise place the row against its bottom.
-        let rect = ui
-            .max_rect()
-            .intersect(ui.clip_rect())
-            .intersect(ui.ctx().screen_rect());
-        let center_y = rect.center().y;
-        let font = theme.type_scale.label_small.clone();
-        let painter = ui.painter();
-
-        let mut x = rect.left() + 10.0;
-        let put = |x: &mut f32, text: &str, color: Color32| {
-            if text.is_empty() {
-                return;
-            }
-            let galley =
-                ui.fonts(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), color));
-            let size = galley.size();
-            painter.galley(Pos2::new(*x, center_y - size.y / 2.0), galley, color);
-            *x += size.x;
-        };
-
-        put(
-            &mut x,
-            &format!("Ln {}, Col {}", cursor.line, cursor.column),
-            s.on_surface_variant,
-        );
-        if multi > 1 {
-            x += 12.0;
-            put(&mut x, &format!("{multi} cursors"), s.primary);
-        } else if cursor.selection_chars > 0 {
-            x += 12.0;
-            put(
-                &mut x,
-                &format!("Sel {}", cursor.selection_chars),
-                s.primary,
+        let arrow = ui.fonts(|fonts| {
+            fonts.layout_no_wrap(
+                crate::icons::EXPAND_MORE.to_string(),
+                widgets::icon_font(13.0),
+                s.on_surface_variant,
+            )
+        });
+        let mut right = rect.right() - 3.0;
+        let mut menu = None;
+        for (label, tooltip, kind) in [
+            (doc.language.name(), "Syntax language", MenuKind::Language),
+            (doc.eol.label(), "Line endings", MenuKind::Eol),
+            (doc.encoding.label(), "Text encoding", MenuKind::Encoding),
+        ] {
+            let galley = layout(label, s.on_surface_variant);
+            let width = galley.size().x + arrow.size().x + 14.0;
+            let item = Rect::from_min_max(
+                Pos2::new(right - width, rect.top()),
+                Pos2::new(right, rect.bottom()),
             );
+            let response = status_button(ui, &theme, item, tooltip);
+            let label_x = item.left() + 6.0;
+            let arrow_x = label_x + galley.size().x + 4.0;
+            ui.painter().galley(
+                Pos2::new(label_x, item.center().y - galley.size().y / 2.0),
+                galley,
+                s.on_surface_variant,
+            );
+            ui.painter().galley(
+                Pos2::new(arrow_x, item.center().y - arrow.size().y / 2.0),
+                arrow.clone(),
+                s.on_surface_variant,
+            );
+            if response.clicked() {
+                menu = Some((kind, item));
+            }
+            right = item.left() - 4.0;
         }
-        x += 12.0;
-        let stats_start = x;
-        put(
-            &mut x,
-            &format!(
-                "{lines} lines · {words} words · {}",
-                transform::format_bytes(bytes)
-            ),
-            s.outline,
+
+        let mut left = rect.left() + 3.0;
+        let mut put = |label: &str, tooltip: Option<&str>, color| {
+            let galley = layout(label, color);
+            let width = galley.size().x + 12.0;
+            if left + width > right {
+                return false;
+            }
+            let item = Rect::from_min_max(
+                Pos2::new(left, rect.top()),
+                Pos2::new(left + width, rect.bottom()),
+            );
+            let clicked =
+                tooltip.is_some_and(|hint| status_button(ui, &theme, item, hint).clicked());
+            ui.painter()
+                .galley(item.center() - galley.size() / 2.0, galley, color);
+            left = item.right() + 4.0;
+            clicked
+        };
+        let go_to = put(
+            &format!("Ln {}, Col {}", cursor.line, cursor.column),
+            Some("Go to line (Ctrl+G)"),
+            s.on_surface,
         );
-        let stats_rect = Rect::from_min_max(
-            Pos2::new(stats_start - 4.0, rect.top() + 1.0),
-            Pos2::new(x + 4.0, rect.bottom() - 1.0),
-        );
-        if ui
-            .interact(stats_rect, Id::new("status-stats"), Sense::click())
-            .on_hover_text("Document statistics")
-            .clicked()
-        {
+        let multi = doc.multi_cursors.len();
+        if multi > 1 {
+            put(&format!("{multi} cursors"), None, s.primary);
+        } else if cursor.selection_chars > 0 {
+            put(&format!("Sel {}", cursor.selection_chars), None, s.primary);
+        }
+        let statistics = if rect.width() >= 700.0 {
+            let words_id = Id::new("status-word-count");
+            let cached: Option<(u64, u64, usize)> = ui.data_mut(|data| data.get_temp(words_id));
+            let words = if let Some((_, _, words)) =
+                cached.filter(|(id, rev, _)| *id == doc.id && *rev == doc.revision)
+            {
+                words
+            } else {
+                let words = doc.text.split_whitespace().count();
+                ui.data_mut(|data| data.insert_temp(words_id, (doc.id, doc.revision, words)));
+                words
+            };
+            put(
+                &format!("{} lines · {words} words", doc.line_count()),
+                Some("Document statistics"),
+                s.on_surface_variant,
+            )
+        } else {
+            false
+        };
+        if statistics {
             self.dialog = Some(Dialog::Stats);
         }
-
-        // Right side: encoding, line endings and language, each opening a menu.
-        // Labels are laid out once; the same galley is measured and painted.
-        let item_labels: [(&str, MenuKind); 3] = [
-            (encoding.label(), MenuKind::Encoding),
-            (eol.label(), MenuKind::Eol),
-            (language.name(), MenuKind::Language),
-        ];
-        let galleys: Vec<std::sync::Arc<egui::Galley>> = item_labels
-            .iter()
-            .map(|(label, _)| {
-                ui.fonts(|fonts| {
-                    fonts.layout_no_wrap((*label).to_owned(), font.clone(), s.on_surface_variant)
-                })
-            })
-            .collect();
-        let gap = 14.0;
-        let pad_x = 6.0;
-        let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + pad_x * 2.0).collect();
-        let mut right = rect.right() - 8.0;
-        let mut clicks: Vec<(MenuKind, Rect)> = Vec::new();
-        for (index, (_, kind)) in item_labels.iter().enumerate().rev() {
-            let width = widths[index];
-            let item_rect = Rect::from_min_max(
-                Pos2::new(right - width, rect.top() + 1.0),
-                Pos2::new(right, rect.bottom() - 1.0),
-            );
-            right -= width + gap;
-            let response = ui.interact(item_rect, Id::new(("status-item", index)), Sense::click());
-            if response.hovered() {
-                painter.rect_filled(
-                    item_rect,
-                    widgets::RADIUS_SMALL,
-                    s.state_layer(s.on_surface, 24),
-                );
-            }
-            let color = s.on_surface_variant;
-            let galley = galleys[index].clone();
-            painter.galley(
-                Pos2::new(
-                    item_rect.center().x - galley.size().x / 2.0,
-                    center_y - galley.size().y / 2.0,
-                ),
-                galley,
-                color,
-            );
-            let _ = color;
-            if response.clicked() {
-                clicks.push((*kind, item_rect));
-            }
+        if go_to {
+            self.do_action(Action::GoToLine, ui.ctx());
         }
-        for (kind, anchor) in clicks {
+        if let Some((kind, anchor)) = menu {
             self.open_menu(kind, anchor, ui);
         }
     }
 
     // ----------------------------------------------------------------- menus
+}
+
+fn status_button(ui: &egui::Ui, theme: &Theme, rect: Rect, hint: &str) -> egui::Response {
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id(("status", hint)),
+        Sense::click(),
+    );
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(
+            rect,
+            widgets::RADIUS_SMALL,
+            theme.scheme.state_layer(theme.scheme.on_surface, 24),
+        );
+    }
+    response
+        .on_hover_text(hint)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn file_row(ui: &mut egui::Ui, theme: &Theme, name: &str, path: &str) -> egui::Response {
@@ -1102,7 +746,7 @@ fn dir_row(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn truncate(text: &str, max: usize) -> String {
+pub(super) fn truncate(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
     if text.chars().count() > max {
         out.push_str("...");

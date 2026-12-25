@@ -162,7 +162,6 @@ fn apply_requested_selection(ui: &Ui, id: Id, doc: &mut Document) -> bool {
         .cursor
         .set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
     state.store(ui.ctx(), id);
-    ui.memory_mut(|m| m.request_focus(id));
     doc.selection = Some((start.min(end), start.max(end)));
     true
 }
@@ -203,19 +202,18 @@ pub fn show(
 
     let mut event = EditorEvent::default();
 
-    if !doc.multi_cursors.is_empty() {
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            doc.multi_cursors.clear();
-        } else if handle_multi_cursor_input(ui, doc) {
-            event.changed = true;
-            selection_requested = true;
+    if ui.memory(|m| m.has_focus(id)) {
+        if !doc.multi_cursors.is_empty() {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                doc.multi_cursors.clear();
+            } else if handle_multi_cursor_input(ui, doc) {
+                event.changed = true;
+                selection_requested = true;
+            }
         }
+        handle_keys(ui, doc, prefs);
+        selection_requested |= apply_selection(ui, doc);
     }
-
-    // Editor shortcuts apply to the active document whether or not the widget
-    // currently owns keyboard focus (a menu or dialog can take it).
-    handle_keys(ui, doc, prefs);
-    selection_requested |= apply_selection(ui, doc);
 
     let may_edit_text = ui.input(|i| {
         i.events.iter().any(|ev| {

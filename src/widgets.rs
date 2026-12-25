@@ -13,7 +13,6 @@ use crate::theme::Theme;
 
 pub const RADIUS_SMALL: f32 = 8.0;
 pub const RADIUS_MEDIUM: f32 = 12.0;
-pub const RADIUS_LARGE: f32 = 16.0;
 pub const RADIUS_XL: f32 = 28.0;
 
 pub fn icon_font(size: f32) -> FontId {
@@ -353,24 +352,26 @@ pub struct TabResponse {
 pub fn tab_compact(
     ui: &mut Ui,
     theme: &Theme,
-    title: &str,
-    dirty: bool,
+    doc: &crate::document::Document,
     active: bool,
-    pinned: bool,
-    closable: bool,
+    icon: Option<egui::TextureId>,
 ) -> TabResponse {
     let s = &theme.scheme;
     let font = theme.type_scale.label_large.clone();
-    let show_close = closable && !pinned;
+    let pinned = doc.pinned;
+    let show_close = !pinned;
     let pin_w = if pinned { 16.0 } else { 0.0 };
     let close_w = if show_close { 20.0 } else { 0.0 };
     // The tab has a hard maximum width, so the title is laid out into the space
     // that is actually left and elided; painting the full-length galley made long
     // names run past the tab background.
-    let max_text: f32 = 200.0 - 22.0 - close_w - pin_w;
+    let icon_w = if icon.is_some() { 20.0 } else { 0.0 };
+    let dirty_w = if doc.is_dirty() { 9.0 } else { 0.0 };
+    let furniture = 22.0 + close_w + pin_w + icon_w + dirty_w;
+    let max_text: f32 = 200.0 - furniture;
     let galley = ui.fonts(|f| {
         let mut job = egui::text::LayoutJob::simple_singleline(
-            title.to_owned(),
+            doc.title.clone(),
             font.clone(),
             Color32::PLACEHOLDER,
         );
@@ -382,7 +383,7 @@ pub fn tab_compact(
         };
         f.layout_job(job)
     });
-    let width = (galley.size().x + 22.0 + close_w + pin_w).min(200.0);
+    let width = (galley.size().x + furniture).min(200.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click_and_drag());
     let mut close_clicked = false;
     if ui.is_rect_visible(rect) {
@@ -413,6 +414,19 @@ pub fn tab_compact(
                 s.primary,
             );
             text_x += pin_w;
+        }
+        if let Some(texture) = icon {
+            let icon_rect =
+                Rect::from_min_size(egui::pos2(text_x, rect.center().y - 8.0), Vec2::splat(16.0));
+            paint_icon(painter, texture, icon_rect);
+            text_x += icon_w;
+        }
+        if doc.is_dirty() {
+            painter.circle_filled(
+                egui::pos2(text_x + galley.size().x + 6.0, rect.center().y),
+                2.5,
+                s.primary,
+            );
         }
         painter.galley(
             egui::pos2(text_x, rect.center().y - galley.size().y / 2.0),
@@ -450,13 +464,6 @@ pub fn tab_compact(
                     close_clicked = (pos - close_center).length() < 11.0;
                 }
             }
-        }
-        if dirty {
-            painter.circle_filled(
-                egui::pos2(rect.left() + 5.0, rect.center().y),
-                2.0,
-                s.primary,
-            );
         }
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -528,31 +535,19 @@ pub fn divider(ui: &mut Ui, theme: &Theme) {
         .rect_filled(rect, 0.0, theme.scheme.outline_variant);
 }
 
-/// The application mark: a tonal rounded square with document lines.
-pub fn logo(ui: &mut Ui, theme: &Theme, size: f32) {
+/// The same application mark used by the window and installer.
+pub fn logo(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, size * 0.28, theme.scheme.primary);
-    let line_color = theme.scheme.on_primary;
-    let pad = size * 0.26;
-    let widths = [1.0_f32, 0.62, 0.82];
-    for (i, factor) in widths.iter().enumerate() {
-        let y = rect.top() + pad + (size - pad * 2.0) * (i as f32 + 1.0) / 4.0;
-        let w = (size - pad * 2.0) * factor;
-        painter.rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(rect.left() + pad, y),
-                Vec2::new(w.max(2.0), size * 0.055),
-            ),
-            size * 0.03,
-            Color32::from_rgba_unmultiplied(
-                line_color.r(),
-                line_color.g(),
-                line_color.b(),
-                if i == 0 { 235 } else { 150 },
-            ),
-        );
-    }
+    paint_icon(ui.painter(), crate::icons::app_texture(ui.ctx()), rect);
+}
+
+fn paint_icon(painter: &egui::Painter, texture: egui::TextureId, rect: Rect) {
+    painter.image(
+        texture,
+        rect,
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 /// Wraps a closure in a clipped, scrollable region used by side panels.

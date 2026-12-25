@@ -1,43 +1,26 @@
-"""Sanity check: every type icon carries its own badge colour."""
+"""Verify the generated icon frames and the artwork embedded in the application."""
 
-import pathlib
+from PIL import Image, ImageChops
 
-from PIL import Image
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-ICON_DIR = ROOT / "assets" / "icons"
-
-EXPECTED = {
-    "txt": (11, 87, 208),
-    "cfg": (179, 38, 30),
-    "json": (230, 108, 10),
-    "md": (123, 31, 162),
-    "ini": (0, 121, 107),
-    "log": (95, 99, 104),
-    "csv": (24, 128, 56),
-}
+from make_icons import ACCENTS, ASSETS, ICON_DIR, ICON_SIZES, UI_DIR, draw_icon
 
 
-def main() -> int:
-    failures = 0
-    for name, rgb in EXPECTED.items():
-        image = Image.open(ICON_DIR / f"{name}.ico")
-        image.size = (256, 256)
-        image = image.convert("RGB")
-        # Dominant colour inside the badge, ignoring the white lettering.
-        # Badge spans roughly x 0.40..0.99, y 0.71..0.98 of the canvas.
-        box = image.crop((int(256 * 0.42), int(256 * 0.73), int(256 * 0.98), int(256 * 0.97)))
-        counts: dict[tuple[int, int, int], int] = {}
-        for pixel in list(box.getdata()):
-            if pixel == (255, 255, 255):
-                continue
-            counts[pixel] = counts.get(pixel, 0) + 1
-        colour, _ = max(counts.items(), key=lambda item: item[1])
-        ok = all(abs(colour[i] - rgb[i]) < 32 for i in range(3))
-        failures += 0 if ok else 1
-        print(f"{name:5s} badge={colour} expected={rgb} {'OK' if ok else 'MISMATCH'}")
-    return 1 if failures else 0
+def same_pixels(actual: Image.Image, expected: Image.Image) -> bool:
+    return not any(band.getbbox() for band in ImageChops.difference(actual, expected).split())
+
+
+def main() -> None:
+    for name in ("app", *ACCENTS):
+        path = ASSETS / "icon.ico" if name == "app" else ICON_DIR / f"{name}.ico"
+        with Image.open(path) as ico:
+            assert ico.ico.sizes() == {(size, size) for size in ICON_SIZES}, f"Missing frame in {path}"
+            for size in ICON_SIZES:
+                frame = ico.ico.getimage((size, size)).convert("RGBA")
+                assert same_pixels(frame, draw_icon(name, size)), f"Unexpected {size}px frame in {path}"
+            with Image.open(UI_DIR / f"{name}.png") as png:
+                assert same_pixels(png.convert("RGBA"), ico.ico.getimage(png.size).convert("RGBA")), f"UI icon differs for {name}"
+        print(f"{name:5} all {len(ICON_SIZES)} frames and the UI icon match")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

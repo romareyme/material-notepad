@@ -1,3 +1,4 @@
+use super::panels::truncate;
 use super::*;
 
 impl NotepadApp {
@@ -20,6 +21,7 @@ impl NotepadApp {
         let mut chosen_eol: Option<Eol> = None;
         let mut chosen_language: Option<Language> = None;
         let mut chosen_recent: Option<PathBuf> = None;
+        let mut chosen_tab = None;
         let mut close = false;
         let width = if kind == MenuKind::Language {
             260.0
@@ -65,6 +67,62 @@ impl NotepadApp {
                     .show(ui, |ui| {
                         ui.set_width(width - 12.0);
                         match kind {
+                            MenuKind::ViewOptions => {
+                                let dark = self.settings.dark_mode;
+                                if menu_row(
+                                    ui,
+                                    &theme,
+                                    Some(if dark {
+                                        crate::icons::LIGHT_MODE
+                                    } else {
+                                        crate::icons::DARK_MODE
+                                    }),
+                                    if dark { "Light theme" } else { "Dark theme" },
+                                    None,
+                                ) {
+                                    chosen = Some(Action::ToggleTheme);
+                                }
+                                if menu_row_checked(
+                                    ui,
+                                    &theme,
+                                    "Always on top",
+                                    self.settings.always_on_top,
+                                ) {
+                                    chosen = Some(Action::ToggleAlwaysOnTop);
+                                }
+                                if menu_row(
+                                    ui,
+                                    &theme,
+                                    Some(crate::icons::SETTINGS),
+                                    "Preferences…",
+                                    Some("Ctrl+,"),
+                                ) {
+                                    chosen = Some(Action::Settings);
+                                }
+                            }
+                            MenuKind::Tabs => {
+                                menu_section(ui, &theme, "Open tabs");
+                                ScrollArea::vertical()
+                                    .id_source("open-tabs-menu")
+                                    .max_height(max_height - 40.0)
+                                    .show(ui, |ui| {
+                                        for (index, doc) in self.docs.iter().enumerate() {
+                                            let label = if doc.is_dirty() {
+                                                format!("{} •", doc.title)
+                                            } else {
+                                                doc.title.clone()
+                                            };
+                                            if menu_row_checked(
+                                                ui,
+                                                &theme,
+                                                &truncate(&label, 32),
+                                                self.active == index,
+                                            ) {
+                                                chosen_tab = Some(index);
+                                            }
+                                        }
+                                    });
+                            }
                             MenuKind::Main => {
                                 let recent = self.settings.recent.clone();
                                 egui::ScrollArea::vertical()
@@ -560,6 +618,11 @@ impl NotepadApp {
         }
         if let Some(path) = chosen_recent {
             self.open_path(path);
+            self.menu = None;
+        }
+        if let Some(index) = chosen_tab {
+            self.active = index;
+            self.session_dirty = true;
             self.menu = None;
         }
         if let Some(action) = chosen {

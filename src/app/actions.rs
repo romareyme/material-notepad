@@ -57,8 +57,10 @@ impl NotepadApp {
             }
             return;
         }
+        let find_input = self.find.has_text_focus(ctx);
         let mut action: Option<Action> = None;
         let mut modifiers = Modifiers::NONE;
+        let mut restore_editor_focus = false;
         ctx.input(|input| {
             let m = input.modifiers;
             modifiers = m;
@@ -149,6 +151,7 @@ impl NotepadApp {
                     self.menu = None;
                 } else if self.find.open {
                     self.find.close();
+                    restore_editor_focus = true;
                 } else if self.diff_pair.is_some() {
                     self.diff_pair = None;
                 } else if self.zen_mode {
@@ -156,7 +159,25 @@ impl NotepadApp {
                 }
             }
         });
-        if let Some(action) = action {
+        if restore_editor_focus {
+            self.focus_editor(ctx);
+        }
+        if let Some(action) = action.filter(|action| {
+            !find_input
+                || !matches!(
+                    action,
+                    Action::Undo
+                        | Action::Redo
+                        | Action::DuplicateLine
+                        | Action::DeleteLine
+                        | Action::ToggleComment
+                        | Action::MoveLineUp
+                        | Action::MoveLineDown
+                        | Action::SelectAllOccurrences
+                        | Action::AddCursorAbove
+                        | Action::AddCursorBelow
+                )
+        }) {
             self.do_action(action, ctx);
         }
         // Consume the keys that opened actions so TextEdit does not also see them.
@@ -176,6 +197,9 @@ impl NotepadApp {
                 Key::L,
                 Key::Slash,
             ] {
+                if find_input && matches!(key, Key::Z | Key::Y | Key::D | Key::L | Key::Slash) {
+                    continue;
+                }
                 ctx.input_mut(|i| {
                     i.consume_key(Modifiers::CTRL, key);
                     i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, key);
@@ -370,6 +394,16 @@ impl NotepadApp {
             }
             Action::TogglePreview => {
                 self.preview_open = !self.preview_open;
+                if !self.preview_open {
+                    self.narrow_preview_visible = false;
+                    if !self.find.has_text_focus(ctx) {
+                        self.focus_editor(ctx);
+                    }
+                }
+            }
+            Action::ToggleTheme => {
+                self.settings.dark_mode = !self.settings.dark_mode;
+                self.session_dirty = true;
             }
             Action::CompareTabs => {
                 if self.docs.len() < 2 {

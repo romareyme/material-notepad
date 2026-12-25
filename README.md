@@ -10,7 +10,7 @@ status strip - so the document gets the window.
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square)](#install)
 [![Rust](https://img.shields.io/badge/rust-1.100-DEA584?style=flat-square&logo=rust)](https://www.rust-lang.org)
-[![Tests](https://img.shields.io/badge/tests-39%20passing-1E8E3E?style=flat-square)](#build-from-source)
+[![Tests](https://img.shields.io/badge/tests-61%20passing-1E8E3E?style=flat-square)](#build-from-source)
 [![Audit](https://img.shields.io/badge/audit-0%20clippy%20warnings-1E8E3E?style=flat-square)](AUDIT.md)
 
 ![Material Notepad, dark theme](docs/screenshots/dark-editor.png)
@@ -50,7 +50,8 @@ What that buys you in practice:
 - Long lines wrap to the available editor width by default. Each document line keeps one
   number, and its visual continuations leave the gutter blank. Toggle wrapping from the
   toolbar or with `Alt+Z`.
-- Find and replace with regular expressions, whole-word and case modes, and match count.
+- Find and replace in a bar above the editor, with match navigation, regular expressions,
+  whole-word and case modes, and a match count.
 - **Find in files** across a folder, with a results list that jumps straight to the hit.
 - Go to line, duplicate/delete/move lines, toggle comment, indent and outdent selection.
 - Undo/redo, multi-cursor-free simplicity, selection-aware Tab and Enter (Enter keeps the
@@ -62,7 +63,12 @@ What that buys you in practice:
 - Material You design: tonal surfaces, state layers, pill buttons, rounded menus, Material
   Symbols icons, Roboto and Roboto Mono embedded in the binary.
 - Light and dark themes from one palette, switchable from the settings panel.
-- Thin 40 px top bar: menu, tabs, find, theme, settings. Everything else is the document.
+- Thin 40 px top bar with file-type icons on tabs, a list of open tabs, and quick access to
+  search, word wrap, and preview. Theme, window pinning, and preferences are in the `⋮` menu.
+- Drag the divider to resize Markdown and CSV previews. Double-click it to restore the
+  default split. Narrow panes switch between Editor and Preview, and the split is remembered.
+- The compact status bar keeps encoding, line endings, and language available as menus.
+  Click the cursor position to go to a line.
 
 ### Files and session
 
@@ -75,8 +81,8 @@ What that buys you in practice:
 ### Platform integration
 
 - Per-user installer: asks for a directory, offers a Start Menu shortcut, never elevates.
-- **Document icons per file type**, each with a coloured badge for the extension
-  (`txt`, `cfg`, `json`, `md`, `ini`, `log`, `csv`) - see the [icon set](docs/screenshots/icons-preview.png).
+- **Document icons per file type** use symbols at small sizes and extension labels at larger
+  sizes (`txt`, `cfg`, `json`, `md`, `ini`, `log`, `csv`). See the [icon set](docs/screenshots/icons-preview.png).
 - Registered for "Open with", with a ProgID per type so Explorer can draw the right icon.
 - Portable archive: unpack and run, or install per user with one script.
 
@@ -113,6 +119,12 @@ What that buys you in practice:
 | Settings | `Ctrl+,` |
 | Shortcut reference | `F1` |
 
+## Build from source
+
+Run `cargo test --locked` to test and `cargo build --release --locked` to build.
+Build the Windows installer with Inno Setup 6 by compiling `installer/MaterialNotepad.iss`
+after placing the release executable in `target/release/`. Regenerate and verify the icon
+assets with `python tools/make_icons.py` and `python tools/check_icons.py` (requires Pillow).
 
 ## Credits
 
