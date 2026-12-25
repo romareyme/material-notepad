@@ -57,7 +57,12 @@ impl NotepadApp {
             }
             return;
         }
-        let find_input = self.find.has_text_focus(ctx);
+        let text_field_focused = self.find.has_text_focus(ctx)
+            || self.active_doc().is_some_and(|doc| {
+                doc.language == Language::Xml
+                    && self.xml_views.get(&doc.id).is_some_and(|view| view.open)
+                    && ctx.memory(|memory| memory.has_focus(xml::filter_id(doc.id)))
+            });
         let mut action: Option<Action> = None;
         let mut modifiers = Modifiers::NONE;
         let mut restore_editor_focus = false;
@@ -163,7 +168,7 @@ impl NotepadApp {
             self.focus_editor(ctx);
         }
         if let Some(action) = action.filter(|action| {
-            !find_input
+            !text_field_focused
                 || !matches!(
                     action,
                     Action::Undo
@@ -197,7 +202,9 @@ impl NotepadApp {
                 Key::L,
                 Key::Slash,
             ] {
-                if find_input && matches!(key, Key::Z | Key::Y | Key::D | Key::L | Key::Slash) {
+                if text_field_focused
+                    && matches!(key, Key::Z | Key::Y | Key::D | Key::L | Key::Slash)
+                {
                     continue;
                 }
                 ctx.input_mut(|i| {

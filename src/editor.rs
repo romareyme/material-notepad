@@ -26,20 +26,22 @@ const GUTTER_TEXT_GAP: f32 = 8.0;
 const MAX_HIGHLIGHT_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug)]
-pub struct EditorPrefs {
+pub struct EditorPrefs<'a> {
     pub tab_width: usize,
     pub use_spaces: bool,
     pub word_wrap: bool,
     pub line_numbers: bool,
+    pub folds: Option<&'a FoldLayout>,
 }
 
-impl Default for EditorPrefs {
+impl Default for EditorPrefs<'_> {
     fn default() -> Self {
         Self {
             tab_width: 4,
             use_spaces: true,
             word_wrap: true,
             line_numbers: true,
+            folds: None,
         }
     }
 }
@@ -48,6 +50,30 @@ impl Default for EditorPrefs {
 pub struct EditorEvent {
     pub changed: bool,
     pub cursor: CursorInfo,
+    pub fold_line: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+pub struct FoldLayout {
+    pub revision: u64,
+    pub markers: std::collections::BTreeMap<usize, bool>,
+    /// Ordered, disjoint ranges of logical lines hidden by the outermost folds.
+    pub hidden: Vec<Range<usize>>,
+}
+
+impl FoldLayout {
+    fn hides(&self, line: usize) -> bool {
+        let next = self.hidden.partition_point(|range| range.end <= line);
+        self.hidden
+            .get(next)
+            .is_some_and(|range| range.contains(&line))
+    }
+}
+
+struct FoldedGalley {
+    original: Arc<egui::Galley>,
+    hidden: Vec<Range<usize>>,
+    folded: Arc<egui::Galley>,
 }
 
 struct CacheEntry {
@@ -73,6 +99,64 @@ pub struct HighlightCache {
     entries: HashMap<u64, CacheEntry>,
     order: Vec<u64>,
     galley: Option<GalleyCacheEntry>,
+    folded: Option<FoldedGalley>,
+}
+
+fn fold_galley(
+    cache: &mut Option<FoldedGalley>,
+    original: Arc<egui::Galley>,
+    folds: Option<&FoldLayout>,
+) -> Arc<egui::Galley> {
+    let Some(folds) = folds.filter(|folds| !folds.hidden.is_empty()) else {
+        *cache = None;
+        return original;
+    };
+    if let Some(entry) = cache.as_ref() {
+        if Arc::ptr_eq(&entry.original, &original) && entry.hidden == folds.hidden {
+            return entry.folded.clone();
+        }
+    }
+    // Keep every logical row and character for TextEdit's cursor, selection and
+    // undo. Only collapse the hidden rows' geometry and remove their meshes.
+    let mut folded = (*original).clone();
+    let mut offset = 0.0;
+    let mut line = 1;
+    folded.mesh_bounds = Rect::NOTHING;
+    folded.num_vertices = 0;
+    folded.num_indices = 0;
+    folded.rect.max.x = 0.0;
+    for row in &mut folded.rows {
+        let shift = Vec2::new(0.0, -offset);
+        row.rect = row.rect.translate(shift);
+        if folds.hides(line) {
+            offset += row.rect.height();
+            row.rect.max = row.rect.min;
+            row.visuals = Default::default();
+            for glyph in &mut row.glyphs {
+                glyph.pos = row.rect.min;
+                glyph.size = Vec2::ZERO;
+            }
+        } else {
+            for glyph in &mut row.glyphs {
+                glyph.pos += shift;
+            }
+            row.visuals.mesh.translate(shift);
+            row.visuals.mesh_bounds = row.visuals.mesh_bounds.translate(shift);
+            folded.mesh_bounds = folded.mesh_bounds.union(row.visuals.mesh_bounds);
+            folded.rect.max.x = folded.rect.max.x.max(row.rect.right());
+            folded.num_vertices += row.visuals.mesh.vertices.len();
+            folded.num_indices += row.visuals.mesh.indices.len();
+        }
+        line += usize::from(row.ends_with_newline);
+    }
+    folded.rect.max.y -= offset;
+    let folded = Arc::new(folded);
+    *cache = Some(FoldedGalley {
+        original,
+        hidden: folds.hidden.clone(),
+        folded: folded.clone(),
+    });
+    folded
 }
 
 impl HighlightCache {
@@ -183,7 +267,7 @@ pub fn show(
         .fonts(|f| f.layout_no_wrap("0".to_owned(), editor_font.clone(), Color32::WHITE))
         .size()
         .x;
-    let gutter = if prefs.line_numbers {
+    let number_width = if prefs.line_numbers {
         let digits = {
             let mut count = 1usize;
             let mut lines = doc.line_count();
@@ -197,6 +281,8 @@ pub fn show(
     } else {
         0.0
     };
+    let fold_width = if prefs.folds.is_some() { 21.0 } else { 0.0 };
+    let gutter = number_width + fold_width;
     let apply_selection = |ui: &Ui, doc: &mut Document| apply_requested_selection(ui, id, doc);
     let mut selection_requested = apply_selection(ui, doc);
 
@@ -239,6 +325,7 @@ pub fn show(
     let spans = cache.spans(doc);
     let doc_id = doc.id;
     let doc_revision = doc.revision;
+    let folds = prefs.folds.filter(|folds| folds.revision == doc_revision);
     let language = doc.language;
     let initial_len = doc.text.len();
     let seed_rgb = [theme.seed.r(), theme.seed.g(), theme.seed.b()];
@@ -303,7 +390,7 @@ pub fn show(
                             && cached.pixel_scale_bits == pixel_scale_bits
                             && cached.text_len == text.len()
                         {
-                            return cached.galley.clone();
+                            return fold_galley(&mut cache.folded, cached.galley.clone(), folds);
                         }
                     }
                     let job = layout_job(text, &spans, theme, wrap);
@@ -319,7 +406,7 @@ pub fn show(
                         text_len: text.len(),
                         galley: galley.clone(),
                     });
-                    galley
+                    fold_galley(&mut cache.folded, galley, folds)
                 } else {
                     first_layout = false;
                     let fresh = if text.len() > MAX_HIGHLIGHT_BYTES {
@@ -486,8 +573,8 @@ pub fn show(
             event.cursor = doc.cursor;
 
             // Gutter.
-            if prefs.line_numbers && ui.is_rect_visible(output.response.rect) {
-                paint_gutter(
+            if gutter > 0.0 && ui.is_rect_visible(output.response.rect) {
+                event.fold_line = paint_gutter(
                     ui,
                     &output,
                     doc,
@@ -497,6 +584,9 @@ pub fn show(
                     gutter_fg,
                     gutter_active,
                     separator,
+                    prefs.line_numbers,
+                    folds.filter(|_| doc.revision == doc_revision),
+                    fold_width,
                 );
             }
 
@@ -590,7 +680,10 @@ fn paint_gutter(
     fg: Color32,
     active_fg: Color32,
     separator: Color32,
-) {
+    line_numbers: bool,
+    folds: Option<&FoldLayout>,
+    fold_width: f32,
+) -> Option<usize> {
     let rect = output.response.rect;
     let origin = output.galley_pos;
     let bottom = ui.max_rect().bottom().max(rect.bottom());
@@ -611,32 +704,67 @@ fn paint_gutter(
     let clip = ui.clip_rect();
     let mut line_no = 1usize;
     let mut first_row = true;
+    let mut clicked = None;
     for row in &output.galley.rows {
         let row_top = origin.y + row.rect.min.y;
         let row_bottom = origin.y + row.rect.max.y;
         if row_top > clip.bottom() {
             break;
         }
-        if first_row && row_bottom >= clip.top() {
+        if first_row && row_bottom > row_top && row_bottom >= clip.top() {
             let y = origin.y + row.rect.center().y;
             let color = if line_no == doc.cursor.line {
                 active_fg
             } else {
                 fg
             };
-            painter.text(
-                Pos2::new(gutter_right - 6.0, y),
-                Align2::RIGHT_CENTER,
-                line_no.to_string(),
-                font.clone(),
-                color,
-            );
+            if line_numbers {
+                painter.text(
+                    Pos2::new(gutter_right - 6.0, y),
+                    Align2::RIGHT_CENTER,
+                    line_no.to_string(),
+                    font.clone(),
+                    color,
+                );
+            }
+            if let Some(collapsed) = folds.and_then(|folds| folds.markers.get(&line_no)) {
+                let area = Rect::from_min_max(
+                    Pos2::new(rect.left(), row_top),
+                    Pos2::new(rect.left() + fold_width, row_bottom),
+                );
+                let response = ui.interact(
+                    area,
+                    output.response.id.with(("xml-fold", line_no)),
+                    Sense::click(),
+                );
+                let (glyph, hint) = if *collapsed {
+                    (crate::icons::CHEVRON_RIGHT, "Expand XML block")
+                } else {
+                    (crate::icons::EXPAND_MORE, "Fold XML block")
+                };
+                let color = if response.hovered() || *collapsed {
+                    active_fg
+                } else {
+                    fg
+                };
+                painter.text(
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    crate::widgets::icon_font(14.0),
+                    color,
+                );
+                if response.on_hover_text(hint).clicked() {
+                    clicked = Some(line_no);
+                }
+            }
         }
         first_row = row.ends_with_newline;
         if row.ends_with_newline {
             line_no += 1;
         }
     }
+    clicked
 }
 
 fn range_rects<'a>(

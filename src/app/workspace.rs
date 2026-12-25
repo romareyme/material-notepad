@@ -267,13 +267,33 @@ impl NotepadApp {
     }
 
     fn source_pane(&mut self, ui: &mut egui::Ui, active: usize) {
+        if !self.zen_mode && self.docs[active].language == Language::Xml {
+            self.xml_source_pane(ui, active);
+        } else {
+            self.source_editor(ui, active, None);
+        }
+    }
+
+    pub(super) fn source_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        active: usize,
+        folds: Option<&mut xml::XmlView>,
+    ) {
         if self.find.open {
             self.find_bar(ui, active);
         }
         if self.docs[active].requested_selection.is_some() && !self.find.has_text_focus(ui.ctx()) {
             self.focus_editor(ui.ctx());
         }
-        let prefs = self.editor_prefs();
+        let mut folds = folds;
+        let layout = folds
+            .as_deref_mut()
+            .map(|view| view.editor_layout(&self.docs[active]));
+        let prefs = EditorPrefs {
+            folds: layout.as_ref(),
+            ..self.editor_prefs()
+        };
         let event = editor::show(
             ui,
             &self.theme,
@@ -286,6 +306,15 @@ impl NotepadApp {
         if event.changed {
             self.find.last_revision = 0;
             self.session_dirty = true;
+        }
+        if let Some(view) = folds {
+            if let Some(line) = event.fold_line {
+                view.toggle_fold(line, &mut self.docs[active]);
+                ui.ctx().request_repaint();
+            }
+            if view.reveal_cursor(&self.docs[active]) {
+                ui.ctx().request_repaint();
+            }
         }
     }
 }
@@ -350,6 +379,50 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    #[test]
+    fn xml_gutter_folds_without_editing_and_find_reveals_the_hidden_match() {
+        let ctx = egui::Context::default();
+        let source = "<root>\n  <group>\n    <child>needle</child>\n  </group>\n</root>";
+        let mut app = document(&ctx, source);
+        app.active_doc_mut().unwrap().language = Language::Xml;
+        let output = frame(&mut app, &ctx, 900.0, vec![]);
+        let glyph = crate::icons::EXPAND_MORE.to_string();
+        let mut arrows = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == glyph && text.pos.x < 22.0 => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            _ => None,
+        });
+        let group = arrows.nth(1).expect("nested XML fold control");
+        let click = |pressed| Event::PointerButton {
+            pos: group,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            900.0,
+            vec![Event::PointerMoved(group), click(true)],
+        );
+        frame(&mut app, &ctx, 900.0, vec![click(false)]);
+        let revision = app.active_doc().unwrap().revision;
+        let folded = frame(&mut app, &ctx, 900.0, vec![]);
+        let number_drawn = |out: egui::FullOutput, label| {
+            out.shapes.into_iter().any(|shape| {
+            matches!(shape.shape, egui::Shape::Text(text) if text.galley.text() == label && text.pos.x < 60.0)
+        })
+        };
+        assert!(!number_drawn(folded, "3"));
+        app.find.query = "needle".to_owned();
+        app.do_action(Action::FindNext, &ctx);
+        let revealed = frame(&mut app, &ctx, 900.0, vec![]);
+        assert!(number_drawn(revealed, "3"));
+        assert_eq!(app.active_doc().unwrap().text, source);
+        assert_eq!(app.active_doc().unwrap().revision, revision);
     }
 
     #[test]

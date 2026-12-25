@@ -6,6 +6,7 @@ mod find_bar;
 mod menus;
 mod panels;
 mod workspace;
+mod xml;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -351,6 +352,7 @@ pub struct NotepadApp {
     side_open: bool,
     zen_mode: bool,
     preview_open: bool,
+    xml_views: std::collections::HashMap<u64, xml::XmlView>,
     narrow_preview_visible: bool,
     diff_pair: Option<(usize, usize)>,
     applied_topmost: Option<bool>,
@@ -424,6 +426,7 @@ impl NotepadApp {
             side_open: false,
             zen_mode: false,
             preview_open: false,
+            xml_views: Default::default(),
             narrow_preview_visible: false,
             diff_pair: None,
             applied_topmost: None,
@@ -700,6 +703,7 @@ impl NotepadApp {
         let mut doc = self.docs.remove(index);
         let id = doc.id;
         self.highlight.forget(id);
+        self.xml_views.remove(&id);
         session::remove_backup(&format!("{id}.txt"));
         if let Some(old_backup) = doc.backup_name.take() {
             session::remove_backup(&old_backup);
@@ -861,12 +865,13 @@ impl NotepadApp {
         }
     }
 
-    fn editor_prefs(&self) -> EditorPrefs {
+    fn editor_prefs(&self) -> EditorPrefs<'static> {
         EditorPrefs {
             tab_width: self.settings.tab_width,
             use_spaces: self.settings.spaces_for_tabs,
             word_wrap: self.settings.word_wrap,
             line_numbers: self.settings.line_numbers,
+            folds: None,
         }
     }
 

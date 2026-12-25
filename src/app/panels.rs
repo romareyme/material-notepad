@@ -9,8 +9,12 @@ impl NotepadApp {
             .active_doc()
             .map(|d| matches!(d.language, Language::Markdown | Language::Csv))
             .unwrap_or(false);
+        let xml_id = self
+            .active_doc()
+            .filter(|doc| doc.language == Language::Xml)
+            .map(|doc| doc.id);
         let right_count = if preview_supported { 4.0 } else { 3.0 };
-        let right_width = right_count * 28.0 + 12.0;
+        let right_width = right_count * 28.0 + 12.0 + if xml_id.is_some() { 108.0 } else { 0.0 };
         let left_width = 30.0;
         let tab_actions_width = 62.0;
         let tabs_width = (full.width() - left_width - right_width - tab_actions_width).max(0.0);
@@ -167,6 +171,15 @@ impl NotepadApp {
         .clicked()
         {
             self.do_action(Action::Find, ui.ctx());
+        }
+        if let Some(id) = xml_id {
+            let view = self.xml_views.entry(id).or_default();
+            if widgets::chip(&mut right, &theme, "Structure", view.open)
+                .on_hover_text("Show or hide the XML structure")
+                .clicked()
+            {
+                view.open = !view.open;
+            }
         }
 
         if let Some((a, b)) = swap_tabs {
